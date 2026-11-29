@@ -9,7 +9,7 @@
   <title>GameCloud — Brauzer O‘yin Platformasi</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='14' fill='%2308101f'%3EGC%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=ram3" />
+  <link rel="stylesheet" href="style.css?v=gyro6" />
 </head>
 <body>
   <header class="topbar">
@@ -251,6 +251,20 @@
                 </div>
 
                 <div class="m-section">
+                  <div class="m-section-row"><strong>Botlar kuchi va soni</strong></div>
+                  <div class="m-btn-grid">
+                    <button class="btn btn-ghost btn-sm" data-bot-diff="0" type="button">🟢 Oson</button>
+                    <button class="btn btn-ghost btn-sm" data-bot-diff="1" type="button">🟡 O‘rtacha</button>
+                    <button class="btn btn-ghost btn-sm" data-bot-diff="3" type="button">🔴 Kuchli</button>
+                  </div>
+                  <div class="m-btn-grid">
+                    <button class="btn btn-ghost btn-sm" data-bot-count="4" type="button">4 ta bot</button>
+                    <button class="btn btn-ghost btn-sm" data-bot-count="16" type="button">16 ta bot</button>
+                    <button class="btn btn-ghost btn-sm" data-bot-count="30" type="button">30 ta bot</button>
+                  </div>
+                </div>
+
+                <div class="m-section">
                   <div class="m-section-row"><strong>Tezkor buyruqlar</strong></div>
                   <div class="m-btn-grid">
                     <button class="btn btn-ghost btn-sm" data-cmd="chooseteam" type="button">Jamoa</button>
@@ -319,13 +333,25 @@
                     </select>
                   </div>
                   <div class="opt-field">
-                    <label for="botCountSelect">Botlar soni</label>
+                    <label for="botCountSelect">Botlar soni (0–30)</label>
                     <select id="botCountSelect">
-                      <option value="0">0 ta bot (eng yengil mashq)</option>
-                      <option value="2">2 ta bot (kuchsiz tel / PC)</option>
-                      <option value="4">4 ta bot (telefon tavsiya)</option>
+                      <option value="0">0 ta bot (mashq)</option>
+                      <option value="2">2 ta bot (3GB tel tavsiya)</option>
+                      <option value="4">4 ta bot (telefon)</option>
                       <option value="6">6 ta bot</option>
-                      <option value="9" selected>9 ta bot (kuchli PC)</option>
+                      <option value="10">10 ta bot (5v5)</option>
+                      <option value="16">16 ta bot (8v8)</option>
+                      <option value="20">20 ta bot (10v10)</option>
+                      <option value="24">24 ta bot (12v12)</option>
+                      <option value="30">30 ta bot (maksimal 15v15)</option>
+                    </select>
+                  </div>
+                  <div class="opt-field">
+                    <label for="botDifficultySelect">Botlar kuchi (3 rejim)</label>
+                    <select id="botDifficultySelect">
+                      <option value="0">🟢 Oson (Yengil)</option>
+                      <option value="1" selected>🟡 O‘rtacha</option>
+                      <option value="3">🔴 Kuchli (Qiyin)</option>
                     </select>
                   </div>
                 </div>
@@ -395,6 +421,6 @@
   </div>
 
   <script src="./vendor/cs16-wasm/xash-cs.js?v=audio2"></script>
-  <script type="module" src="app.js?v=bots5"></script>
+  <script type="module" src="app.js?v=gyro6"></script>
 </body>
 </html>

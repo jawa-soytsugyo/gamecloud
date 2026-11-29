@@ -110,6 +110,8 @@ export class MobileControlsManager {
     };
     window.addEventListener("orientationchange", this._updateScreenAngle, { passive: true });
     window.addEventListener("resize", this._updateScreenAngle, { passive: true });
+    document.addEventListener("fullscreenchange", this._updateScreenAngle);
+    document.addEventListener("webkitfullscreenchange", this._updateScreenAngle);
     screen?.orientation?.addEventListener?.("change", this._updateScreenAngle);
 
     this.elementMap = new Map();
@@ -658,13 +660,19 @@ export class MobileControlsManager {
   }
 
   _readScreenAngle() {
-    const raw =
-      typeof screen?.orientation?.angle === "number"
-        ? screen.orientation.angle
-        : typeof window.orientation === "number"
-          ? window.orientation
-          : 0;
-    return ((raw % 360) + 360) % 360;
+    let raw = null;
+    if (typeof screen?.orientation?.angle === "number") {
+      raw = screen.orientation.angle;
+    }
+    if ((raw === null || raw === 0) && typeof window.orientation === "number" && window.orientation !== 0) {
+      raw = window.orientation;
+    }
+    const norm = (((raw ?? 0) % 360) + 360) % 360;
+    // Fallback if browser entered landscape viewport before screen.orientation updated
+    if (norm === 0 && window.innerWidth > window.innerHeight) {
+      return 90;
+    }
+    return norm;
   }
 
   getScreenAngle() {
@@ -745,49 +753,41 @@ export class MobileControlsManager {
       const dt = this.lastMotionTime > 0 ? clamp((now - this.lastMotionTime) / 1000, 0.004, 0.05) : 0.016;
       this.lastMotionTime = now;
 
-      const angle = this._screenAngle;
-      // W3C DeviceMotionEventRotationRate:
-      // beta  = rotation around device X-axis (short edge)
-      // gamma = rotation around device Y-axis (long edge)
-      // alpha = rotation around device Z-axis (screen normal)
+      const angle =
+        this._screenAngle === 0 && window.innerWidth > window.innerHeight ? 90 : this._screenAngle;
+      // W3C DeviceMotionEventRotationRate (deg/s in device hardware frame):
+      // beta  = rotation around device +X (portrait right edge)
+      // gamma = rotation around device +Y (portrait top edge)
+      // alpha = rotation around device +Z (out of screen toward viewer)
       const a = rr.alpha || 0;
       const b = rr.beta || 0;
       const g = rr.gamma || 0;
 
-      // Pitch is always rotation around screen-horizontal axis
-      let pitchRate;
-      let screenUpYawRate;
+      // Transform device angular velocity (b, g, a) into current Screen Frame (omegaR=right, omegaU=up, omegaN=out)
+      let omegaR;
+      let omegaU;
       if (angle === 90) {
-        // Landscape-primary (left side up): screen-horiz = Y (gamma), screen-vert = X (beta)
-        screenUpYawRate = -b;
-        pitchRate = -g;
+        // Landscape-primary (top/camera on LEFT, USB on RIGHT): Screen-Right = -Y, Screen-Up = +X
+        omegaR = -g;
+        omegaU = b;
       } else if (angle === 270) {
-        // Landscape-secondary (right side up)
-        screenUpYawRate = b;
-        pitchRate = g;
+        // Landscape-secondary (top/camera on RIGHT, USB on LEFT): Screen-Right = +Y, Screen-Up = -X
+        omegaR = g;
+        omegaU = -b;
       } else if (angle === 180) {
-        // Portrait upside-down
-        screenUpYawRate = g;
-        pitchRate = b;
+        // Portrait upside-down: Screen-Right = -X, Screen-Up = -Y
+        omegaR = -b;
+        omegaU = -g;
       } else {
-        // Portrait (0°): screen-horiz = X (beta), screen-vert = Y (gamma)
-        screenUpYawRate = -g;
-        pitchRate = -b;
+        // Portrait upright (0°): Screen-Right = +X, Screen-Up = +Y
+        omegaR = b;
+        omegaU = g;
       }
 
-      // If gravity vector is present, project angular velocity onto world-up so yaw works smoothly
-      // whether the phone is held upright, tilted 45° handheld, or flat on a lap.
-      let yawRate = screenUpYawRate;
-      const ag = e.accelerationIncludingGravity;
-      if (ag && ag.x != null && ag.y != null && ag.z != null) {
-        const mag = Math.hypot(ag.x, ag.y, ag.z);
-        if (mag > 3) {
-          // Device angular velocity vector is (omegaX=beta, omegaY=gamma, omegaZ=alpha);
-          // world-up unit vector is +ag / mag in W3C convention.
-          const worldUpRate = (b * ag.x + g * ag.y + a * ag.z) / mag;
-          yawRate = -worldUpRate;
-        }
-      }
+      // Pure gyro screen-space FPS mapping (0 accelerometer shock jitter, 0 iOS/Android gravity sign flip!):
+      // Tilting top of screen toward viewer (omegaR > 0) looks UP (dy < 0); turning left (omegaU > 0, a > 0) turns LEFT (dx < 0)
+      const pitchRate = -omegaR;
+      const yawRate = -(omegaU + a * 0.55);
 
       const sens = this.gyroPrefs.sensitivity * 2.8;
       const ySign = this.gyroPrefs.invertY ? -1 : 1;
@@ -826,20 +826,21 @@ export class MobileControlsManager {
       // Ignore Euler gimbal-lock jump frames (e.g. gamma flipping +89° -> -89°)
       if (Math.abs(dGamma) > 60 || Math.abs(dBeta) > 60) return;
 
-      const angle = this._screenAngle;
+      const angle =
+        this._screenAngle === 0 && window.innerWidth > window.innerHeight ? 90 : this._screenAngle;
       let dx;
       let dy;
       if (angle === 90) {
-        dx = -dAlpha;
-        dy = -dGamma;
-      } else if (angle === 270) {
-        dx = -dAlpha;
+        dx = -(dBeta + dAlpha * 0.5);
         dy = dGamma;
+      } else if (angle === 270) {
+        dx = dBeta - dAlpha * 0.5;
+        dy = -dGamma;
       } else if (angle === 180) {
-        dx = -dAlpha;
+        dx = dGamma - dAlpha * 0.5;
         dy = dBeta;
       } else {
-        dx = -dAlpha;
+        dx = -(dGamma + dAlpha * 0.5);
         dy = -dBeta;
       }
 

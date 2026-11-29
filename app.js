@@ -1,6 +1,6 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
-import { XashLauncher } from "./games/xash-launcher.js?v=touch4";
-import { MobileControlsManager } from "./games/mobile-controls.js?v=ram3";
+import { XashLauncher } from "./games/xash-launcher.js?v=gyro6";
+import { MobileControlsManager } from "./games/mobile-controls.js?v=gyro6";
 
 const BASE_PACK = {
   id: "cs16:base-v1",
@@ -206,6 +206,7 @@ const playerNameInput = document.getElementById("playerNameInput");
 const startMapSelect = document.getElementById("startMapSelect");
 const qualitySelect = document.getElementById("qualitySelect");
 const botCountSelect = document.getElementById("botCountSelect");
+const botDifficultySelect = document.getElementById("botDifficultySelect");
 const downloadProgressWrap = document.getElementById("downloadProgressWrap");
 const downloadProgressBar = document.getElementById("downloadProgressBar");
 const downloadProgressText = document.getElementById("downloadProgressText");
@@ -300,7 +301,8 @@ function savePrefs(mode = currentMode) {
         name: playerNameInput.value.trim() || "GameCloud",
         map: startMapSelect.value,
         quality: qualitySelect.value,
-        bots: botCountSelect.value
+        bots: botCountSelect.value,
+        botDifficulty: botDifficultySelect.value
       })
     );
   } catch {
@@ -321,6 +323,7 @@ function setLaunchControlsDisabled(disabled) {
   startMapSelect.disabled = disabled;
   qualitySelect.disabled = disabled;
   botCountSelect.disabled = disabled;
+  botDifficultySelect.disabled = disabled;
 }
 
 function applyModeDefaults(mode, loadSavedForMode = true) {
@@ -345,7 +348,18 @@ function applyModeDefaults(mode, loadSavedForMode = true) {
         if (p.name) playerNameInput.value = p.name;
         if (p.map) startMapSelect.value = p.map;
         if (p.quality && QUALITY_RESOLUTIONS[p.quality]) qualitySelect.value = p.quality;
-        if (p.bots !== undefined && p.bots !== "") botCountSelect.value = String(p.bots);
+        if (p.bots !== undefined && p.bots !== "") {
+          const bStr = String(p.bots);
+          if (Array.from(botCountSelect.options).some((o) => o.value === bStr)) {
+            botCountSelect.value = bStr;
+          }
+        }
+        if (p.botDifficulty !== undefined && p.botDifficulty !== "") {
+          const dStr = String(p.botDifficulty);
+          if (Array.from(botDifficultySelect.options).some((o) => o.value === dStr)) {
+            botDifficultySelect.value = dStr;
+          }
+        }
         restored = true;
       } else {
         // Carry over player nickname only from legacy v1 prefs so heavy old quality/bot defaults upgrade smoothly
@@ -773,6 +787,7 @@ async function startRealCs16() {
   const chosenMap = startMapSelect.value;
   const chosenQuality = qualitySelect.value;
   const chosenBots = botCountSelect.value !== "" ? Number(botCountSelect.value) : isMob ? 2 : 4;
+  const chosenDifficulty = botDifficultySelect.value !== "" ? Number(botDifficultySelect.value) : 1;
   const chosenName = playerNameInput.value;
   const lowRamMode = Boolean(
     HW_PROFILE.isLowRam || isMob || chosenQuality === "ultra" || chosenQuality === "fast"
@@ -941,6 +956,7 @@ async function startRealCs16() {
       playerName: chosenName,
       startMap: chosenMap,
       botCount: chosenBots,
+      botDifficulty: chosenDifficulty,
       audioContext: unlockedAudioCtx,
       renderWidth: res.w,
       renderHeight: res.h,
@@ -1133,6 +1149,27 @@ mobileSettingsDrawer.addEventListener("click", (e) => {
     mobileSettingsDrawer.classList.add("hidden");
     return;
   }
+  const botDiffBtn = e.target.closest("[data-bot-diff]");
+  if (botDiffBtn) {
+    const diff = botDiffBtn.dataset.botDiff;
+    botDifficultySelect.value = diff;
+    savePrefs(currentMode);
+    xashLauncher?.applyBotSettings({
+      difficulty: Number(diff),
+      count: Number(botCountSelect.value || 4)
+    });
+    mobileSettingsDrawer.classList.add("hidden");
+    return;
+  }
+  const botCountBtn = e.target.closest("[data-bot-count]");
+  if (botCountBtn) {
+    const cnt = botCountBtn.dataset.botCount;
+    botCountSelect.value = cnt;
+    savePrefs(currentMode);
+    xashLauncher?.applyBotSettings({ count: Number(cnt) });
+    mobileSettingsDrawer.classList.add("hidden");
+    return;
+  }
   const cmdBtn = e.target.closest("[data-cmd]");
   if (!cmdBtn) return;
   const cmd = cmdBtn.dataset.cmd;
@@ -1149,7 +1186,7 @@ mobileSettingsDrawer.addEventListener("click", (e) => {
       window.location.replace(u.toString());
       return;
     }
-    xashLauncher?.sendCommand("maxplayers 16");
+    xashLauncher?.sendCommand("maxplayers 32");
   }
   xashLauncher?.sendCommand(cmd);
   mobileSettingsDrawer.classList.add("hidden");

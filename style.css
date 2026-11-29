@@ -601,8 +601,14 @@ body.game-active .footer {
 
 .launch-options {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.75rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+@media (max-width: 640px) {
+  .launch-options {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .opt-field {

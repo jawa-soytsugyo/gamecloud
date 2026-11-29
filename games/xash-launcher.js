@@ -297,7 +297,8 @@ export class XashLauncher {
       unpacked,
       playerName = "GameCloud",
       startMap = "de_dust2",
-      botCount = 9,
+      botCount = 4,
+      botDifficulty = 1,
       audioContext = null,
       renderWidth = null,
       renderHeight = null,
@@ -351,8 +352,9 @@ export class XashLauncher {
     const { maxSize, anisotropy, decals, dynamic, detail, minModels, hiModels, lowEnd } =
       getGraphicsSettingsForQuality(quality);
     const startingInMenu = !startMap || startMap === "menu";
-    const parsedBots = Number(botCount) || 0;
-    const maxPlayers = startingInMenu ? "16" : String(Math.max(4, Math.min(16, parsedBots + 2)));
+    const parsedBots = Math.max(0, Math.min(30, Number(botCount) || 0));
+    const parsedDifficulty = Math.max(0, Math.min(3, Number(botDifficulty) || 0));
+    const maxPlayers = "32";
 
     const args = [
       "-windowed",
@@ -371,7 +373,7 @@ export class XashLauncher {
       "+bot_quota",
       String(parsedBots),
       "+bot_difficulty",
-      "1",
+      String(parsedDifficulty),
       "+bot_join_after_player",
       "1",
       "+bot_auto_vacate",
@@ -879,10 +881,32 @@ export class XashLauncher {
     this.sendCommand(`mp_decals "${decals}"`);
     this.sendCommand(`r_decals "${decals}"`);
     if (quality === "ultra") {
-      this.sendCommand("bot_quota 2");
       this.sendCommand("cl_showfps 1");
     } else {
       this.sendCommand("cl_showfps 0");
+    }
+  }
+
+  /**
+   * Updates bot count (0..30) and/or bot difficulty (0=Easy, 1=Normal, 3=Expert) live mid-game.
+   */
+  applyBotSettings({ count, difficulty } = {}) {
+    if (!this.running) return;
+    if (difficulty !== undefined) {
+      const diff = Math.max(0, Math.min(3, Number(difficulty) || 0));
+      this.sendCommand(`bot_difficulty "${diff}"`);
+      const quota = count !== undefined ? Math.max(0, Math.min(30, Number(count) || 0)) : null;
+      this.sendCommand("bot_kick");
+      if (quota !== null) {
+        setTimeout(() => {
+          if (this.running) this.sendCommand(`bot_quota "${quota}"`);
+        }, 160);
+      }
+      return;
+    }
+    if (count !== undefined) {
+      const quota = Math.max(0, Math.min(30, Number(count) || 0));
+      this.sendCommand(`bot_quota "${quota}"`);
     }
   }
 
