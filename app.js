@@ -1,4 +1,4 @@
-import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=ram3";
+import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
 import { XashLauncher } from "./games/xash-launcher.js?v=touch4";
 import { MobileControlsManager } from "./games/mobile-controls.js?v=ram3";
 

@@ -25,7 +25,7 @@ const ALWAYS_SKIP_WADS = new Set([
   "liquids.wad"
 ]);
 
-const ALWAYS_SKIP_EXTS = [".ico", ".icns", ".htm", ".html", ".db", ".url"];
+const ALWAYS_SKIP_EXTS = [".ico", ".icns", ".htm", ".html", ".url"];
 
 const MAP_SKYBOX = {
   cs_assault: "city1",

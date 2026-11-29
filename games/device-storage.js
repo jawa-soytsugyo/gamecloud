@@ -585,7 +585,7 @@ export class GameDeviceStorage {
 
   _createStreamingWorkerSession(signal) {
     throwIfAborted(signal);
-    const worker = new Worker(new URL("./unzip-worker.js?v=ram3", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./unzip-worker.js?v=bots5", import.meta.url), { type: "module" });
     const files = new Map();
     let totalBytes = 0;
     let pending = null;
