@@ -595,10 +595,14 @@ export class XashLauncher {
           }
 
           ensureDir(fs, "/rodir/cstrike");
-          // Empty touch.cfg so enabling touch-look never draws built-in missing-texture bitmap buttons
+          // Remove built-in missing-texture bitmap buttons, keeping ONLY an invisible full-screen _look zone for touch & gyro camera!
           fs.writeFile(
             "/rodir/cstrike/touch.cfg",
-            toOwnedUint8Array(new TextEncoder().encode("// GameCloud custom HUD\ntouch_removeall\n")),
+            toOwnedUint8Array(
+              new TextEncoder().encode(
+                '// GameCloud custom HUD\ntouch_removeall\ntouch_addbutton "look" "" "_look" 0 0 1 1 0 0 0 0 0\n'
+              )
+            ),
             { canOwn: true }
           );
           // Dynamically generate mapcycle.txt matching only maps present in the loaded pack
@@ -630,7 +634,9 @@ export class XashLauncher {
           setTimeout(() => {
             if (selfRef.running) {
               selfRef._updateCanvasMetrics();
-              if (selfRef.touchLookEnabled) selfRef.sendCommand("touch_removeall", true);
+              if (selfRef.touchLookEnabled) {
+                selfRef._installInvisibleLookZone();
+              }
               selfRef.onReady();
             }
           }, 250);
@@ -656,6 +662,9 @@ export class XashLauncher {
             if (!this.inGame) {
               this.inGame = true;
               this._updateCanvasMetrics();
+              if (this.touchLookEnabled) {
+                this._installInvisibleLookZone();
+              }
               this.onMapLoaded();
             }
           } else if (/Host_EndGame:|disconnected from server|Server shutdown/i.test(msg)) {
@@ -703,6 +712,15 @@ export class XashLauncher {
   }
 
   /**
+   * Clears Xash3D's default bitmap buttons and registers a single invisible full-screen _look zone
+   * so synthetic touch-look (screen drag + gyroscope) rotates camera pitch/yaw with zero missing-texture overlays.
+   */
+  _installInvisibleLookZone() {
+    this.sendCommand("touch_removeall", true);
+    this.sendCommand('touch_addbutton "look" "" "_look" 0 0 1 1 0 0 0 0 0', true);
+  }
+
+  /**
    * Enables Xash3D's native touch-look mode while removing built-in bitmap buttons
    * so our customizable HTML HUD + gyroscope can rotate the camera without pointer lock.
    */
@@ -712,16 +730,16 @@ export class XashLauncher {
     this._updateCanvasMetrics();
     this.sendCommand('touch_config_file "touch.cfg"', true);
     this.sendCommand("touch_enable 1", true);
-    this.sendCommand("touch_removeall", true);
+    this._installInvisibleLookZone();
     this.sendCommand("touch_in_menu 0", true);
     this.sendCommand("touch_nonlinear_look 0", true);
     this.sendCommand("touch_yaw 180", true);
     this.sendCommand("touch_pitch 135", true);
     setTimeout(() => {
       if (this.running && this.touchLookEnabled) {
-        this.sendCommand("touch_removeall", true);
+        this._installInvisibleLookZone();
       }
-    }, 200);
+    }, 250);
   }
 
   /**

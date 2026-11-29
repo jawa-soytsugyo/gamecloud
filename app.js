@@ -1,5 +1,5 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=ram3";
-import { XashLauncher } from "./games/xash-launcher.js?v=ram3";
+import { XashLauncher } from "./games/xash-launcher.js?v=touch4";
 import { MobileControlsManager } from "./games/mobile-controls.js?v=ram3";
 
 const BASE_PACK = {
