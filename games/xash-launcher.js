@@ -102,6 +102,12 @@ function patchConfigCfg(bytes, quality = "balanced") {
   text = text.replace(/^volume\s+"[^"]*"/gim, 'volume "0.85"');
   text = text.replace(/^bgmvolume\s+"[^"]*"/gim, 'bgmvolume "0.5"');
   text = text.replace(/^suitvolume\s+"[^"]*"/gim, 'suitvolume "0.5"');
+  text = text.replace(/^_snd_mixahead\s+"[^"]*"/gim, '_snd_mixahead "0.25"');
+  if (!/^_snd_mixahead\b/im.test(text)) {
+    text += '\n_snd_mixahead "0.25"\n';
+  }
+  text = text.replace(/^voice_enable\s+"[^"]*"/gim, 'voice_enable "0"');
+  text = text.replace(/^voice_forcemicrecord\s+"[^"]*"/gim, 'voice_forcemicrecord "0"');
   return new TextEncoder().encode(text);
 }
 
@@ -118,6 +124,7 @@ function patchUserConfigCfg(bytes, quality = "balanced") {
   text = text.replace(/^gl_picmip\s+.*$/gim, "");
   text = text.replace(/^gl_playermip\s+.*$/gim, "");
   text = text.replace(/^gl_texturemode\s+.*$/gim, "");
+  text = text.replace(/^_snd_mixahead\s+.*$/gim, '_snd_mixahead "0.25"');
   text = text.replace(/gl_max_size\s+"[^"]*"/gi, `gl_max_size "${maxSize}"`);
   text = text.replace(/gl_keeptjunctions\s+"[^"]*"/gi, 'gl_keeptjunctions "1"');
   text = text.replace(/fastsprites\s+"[^"]*"/gi, 'fastsprites "0"');
@@ -188,6 +195,9 @@ export class XashLauncher {
     document.addEventListener("pointerdown", unlock, { passive: true });
     document.addEventListener("keydown", unlock, { passive: true });
     document.addEventListener("touchstart", unlock, { passive: true });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) this.resumeAudio();
+    });
 
     // Observe canvas.style.cursor set by Xash3D/SDL2 ("none" in FPS gameplay, "default" in menus)
     this._cursorObserver = new MutationObserver(() => {
@@ -329,6 +339,12 @@ export class XashLauncher {
       "3",
       "+volume",
       "0.85",
+      "+_snd_mixahead",
+      "0.25",
+      "+voice_enable",
+      "0",
+      "+voice_forcemicrecord",
+      "0",
       "+fps_max",
       "60",
       "+vid_scale",

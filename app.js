@@ -1,5 +1,5 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js";
-import { XashLauncher } from "./games/xash-launcher.js";
+import { XashLauncher } from "./games/xash-launcher.js?v=audio2";
 import { MobileControlsManager } from "./games/mobile-controls.js";
 
 const BASE_PACK = {
@@ -721,11 +721,16 @@ async function startRealCs16() {
   activeLaunchAbort = abortCtrl;
 
   // Create & resume AudioContext synchronously inside user click/tap gesture so sound is unlocked!
+  // Use latencyHint:"playback" so Chrome/Android allocates a glitch-free hardware playback buffer.
   let unlockedAudioCtx = null;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (AudioCtx) {
-      unlockedAudioCtx = new AudioCtx();
+      try {
+        unlockedAudioCtx = new AudioCtx({ latencyHint: "playback" });
+      } catch {
+        unlockedAudioCtx = new AudioCtx();
+      }
       if (unlockedAudioCtx.state === "suspended") {
         unlockedAudioCtx.resume().catch(() => {});
       }
