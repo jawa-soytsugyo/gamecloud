@@ -71,7 +71,8 @@ export class MobileControlsManager {
 
     this.gyroActive = false;
     this._gyroEnabling = false;
-    this.lastOrientation = null;
+    this.lastOrientation = { alpha: 0, beta: 0, gamma: 0 };
+    this._hasLastOrientation = false;
     this.lastMotionTime = 0;
     this.gyroAccX = 0;
     this.gyroAccY = 0;
@@ -86,6 +87,30 @@ export class MobileControlsManager {
     this.lastLookPos = { x: 0, y: 0 };
     this.touchAccX = 0;
     this.touchAccY = 0;
+
+    // rAF-coalesced look & gyro delta buffer (flushes at most once per animation frame)
+    this._pendingLookX = 0;
+    this._pendingLookY = 0;
+    this._lookRafId = 0;
+    this._flushLookRaf = () => {
+      this._lookRafId = 0;
+      const dx = this._pendingLookX;
+      const dy = this._pendingLookY;
+      if (dx !== 0 || dy !== 0) {
+        this._pendingLookX = 0;
+        this._pendingLookY = 0;
+        this.sendLookDelta(dx, dy);
+      }
+    };
+
+    // Cached screen orientation angle (avoids reading screen.orientation inside 100-200 Hz devicemotion)
+    this._screenAngle = this._readScreenAngle();
+    this._updateScreenAngle = () => {
+      this._screenAngle = this._readScreenAngle();
+    };
+    window.addEventListener("orientationchange", this._updateScreenAngle, { passive: true });
+    window.addEventListener("resize", this._updateScreenAngle, { passive: true });
+    screen?.orientation?.addEventListener?.("change", this._updateScreenAngle);
 
     this.elementMap = new Map();
     this.bindEditorToolbar();
@@ -233,7 +258,14 @@ export class MobileControlsManager {
     this.activeAdsControls.clear();
     if (this.activeLookPointerId !== null) {
       this.activeLookPointerId = null;
-      this.onLookEnd();
+      this._endLook();
+    } else if (this._lookRafId || this._pendingLookX !== 0 || this._pendingLookY !== 0) {
+      if (this._lookRafId) {
+        cancelAnimationFrame(this._lookRafId);
+        this._lookRafId = 0;
+      }
+      this._pendingLookX = 0;
+      this._pendingLookY = 0;
     }
   }
 
@@ -289,6 +321,7 @@ export class MobileControlsManager {
   bindDragInEditMode(el, ctrl) {
     let dragging = false;
     let dragPointerId = null;
+    let hudLayerRect = null;
 
     el.addEventListener("pointerdown", (e) => {
       if (!this.editMode || dragging) return;
@@ -302,14 +335,15 @@ export class MobileControlsManager {
 
       dragging = true;
       dragPointerId = e.pointerId;
+      hudLayerRect = this.hudLayerEl.getBoundingClientRect();
       safeSetPointerCapture(el, e.pointerId);
     });
 
     el.addEventListener("pointermove", (e) => {
       if (!dragging || e.pointerId !== dragPointerId || !this.editMode) return;
       e.preventDefault();
-      const rect = this.hudLayerEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      const rect = hudLayerRect;
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
       ctrl.x = clamp(((e.clientX - rect.left) / rect.width) * 100, 3, 97);
       ctrl.y = clamp(((e.clientY - rect.top) / rect.height) * 100, 5, 95);
       el.style.left = `${ctrl.x}%`;
@@ -320,6 +354,7 @@ export class MobileControlsManager {
       if (!dragging || e.pointerId !== dragPointerId) return;
       dragging = false;
       dragPointerId = null;
+      hudLayerRect = null;
       this.saveLayout();
     };
 
@@ -329,20 +364,36 @@ export class MobileControlsManager {
 
   bindJoystick(el, knob) {
     let activePid = null;
+    let cx = 0;
+    let cy = 0;
+    let maxR = 1;
+    let knobDx = 0;
+    let knobDy = 0;
+    let knobRafId = 0;
+
+    const flushKnob = () => {
+      knobRafId = 0;
+      knob.style.transform = `translate3d(${knobDx}px, ${knobDy}px, 0)`;
+    };
+
+    const scheduleKnob = (dx, dy) => {
+      knobDx = dx;
+      knobDy = dy;
+      if (!knobRafId) {
+        knobRafId = requestAnimationFrame(flushKnob);
+      }
+    };
 
     const updateStick = (clientX, clientY) => {
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const maxR = rect.width * 0.36;
       let dx = clientX - cx;
       let dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
-      if (dist > maxR) {
-        dx = (dx / dist) * maxR;
-        dy = (dy / dist) * maxR;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > maxR * maxR) {
+        const inv = maxR / Math.sqrt(distSq);
+        dx *= inv;
+        dy *= inv;
       }
-      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      scheduleKnob(dx, dy);
       this.updateMoveAxes(dx / maxR, dy / maxR);
     };
 
@@ -353,6 +404,10 @@ export class MobileControlsManager {
       activePid = e.pointerId;
       safeSetPointerCapture(el, e.pointerId);
       el.classList.add("hud-active");
+      const rect = el.getBoundingClientRect();
+      cx = rect.left + rect.width / 2;
+      cy = rect.top + rect.height / 2;
+      maxR = Math.max(1, rect.width * 0.36);
       updateStick(e.clientX, e.clientY);
     });
 
@@ -366,7 +421,13 @@ export class MobileControlsManager {
       if (e.pointerId !== activePid) return;
       activePid = null;
       el.classList.remove("hud-active");
-      knob.style.transform = "translate(0px, 0px)";
+      if (knobRafId) {
+        cancelAnimationFrame(knobRafId);
+        knobRafId = 0;
+      }
+      knobDx = 0;
+      knobDy = 0;
+      knob.style.transform = "translate3d(0px, 0px, 0)";
       this.updateMoveAxes(0, 0);
     };
 
@@ -376,26 +437,28 @@ export class MobileControlsManager {
 
   updateMoveAxes(nx, ny) {
     const dead = 0.24;
-    const next = {
-      forward: ny < -dead,
-      back: ny > dead,
-      left: nx < -dead,
-      right: nx > dead
-    };
+    const forward = ny < -dead;
+    const back = ny > dead;
+    const left = nx < -dead;
+    const right = nx > dead;
+    const ms = this.moveState;
 
-    if (next.forward !== this.moveState.forward) {
-      this.sendCommand(next.forward ? "+forward" : "-forward");
+    if (forward !== ms.forward) {
+      ms.forward = forward;
+      this.sendCommand(forward ? "+forward" : "-forward");
     }
-    if (next.back !== this.moveState.back) {
-      this.sendCommand(next.back ? "+back" : "-back");
+    if (back !== ms.back) {
+      ms.back = back;
+      this.sendCommand(back ? "+back" : "-back");
     }
-    if (next.left !== this.moveState.left) {
-      this.sendCommand(next.left ? "+moveleft" : "-moveleft");
+    if (left !== ms.left) {
+      ms.left = left;
+      this.sendCommand(left ? "+moveleft" : "-moveleft");
     }
-    if (next.right !== this.moveState.right) {
-      this.sendCommand(next.right ? "+moveright" : "-moveright");
+    if (right !== ms.right) {
+      ms.right = right;
+      this.sendCommand(right ? "+moveright" : "-moveright");
     }
-    this.moveState = next;
   }
 
   bindActionButton(el, ctrl) {
@@ -445,7 +508,7 @@ export class MobileControlsManager {
         this._releaseHoldControl(ctrl);
       }
       if (ctrl.aimDrag) {
-        this.onLookEnd();
+        this._endLook();
       }
     };
 
@@ -459,7 +522,8 @@ export class MobileControlsManager {
       if (e.target.dataset.role !== "look-zone") return;
       e.preventDefault();
       this.activeLookPointerId = e.pointerId;
-      this.lastLookPos = { x: e.clientX, y: e.clientY };
+      this.lastLookPos.x = e.clientX;
+      this.lastLookPos.y = e.clientY;
       safeSetPointerCapture(e.target, e.pointerId);
     });
 
@@ -468,18 +532,46 @@ export class MobileControlsManager {
       e.preventDefault();
       const dx = (e.clientX - this.lastLookPos.x) * 1.65;
       const dy = (e.clientY - this.lastLookPos.y) * 1.65;
-      this.lastLookPos = { x: e.clientX, y: e.clientY };
+      this.lastLookPos.x = e.clientX;
+      this.lastLookPos.y = e.clientY;
       this.pushTouchAimDelta(dx, dy);
     });
 
     const endLook = (e) => {
       if (e.pointerId === this.activeLookPointerId) {
         this.activeLookPointerId = null;
-        this.onLookEnd();
+        this._endLook();
       }
     };
     this.hudLayerEl.addEventListener("pointerup", endLook);
     this.hudLayerEl.addEventListener("pointercancel", endLook);
+  }
+
+  _queueLookDelta(dx, dy) {
+    this._pendingLookX += dx;
+    this._pendingLookY += dy;
+    if (!this._lookRafId) {
+      this._lookRafId = requestAnimationFrame(this._flushLookRaf);
+    }
+  }
+
+  _flushLookDelta() {
+    if (this._lookRafId) {
+      cancelAnimationFrame(this._lookRafId);
+      this._lookRafId = 0;
+    }
+    const dx = this._pendingLookX;
+    const dy = this._pendingLookY;
+    if (dx !== 0 || dy !== 0) {
+      this._pendingLookX = 0;
+      this._pendingLookY = 0;
+      this.sendLookDelta(dx, dy);
+    }
+  }
+
+  _endLook() {
+    this._flushLookDelta();
+    this.onLookEnd();
   }
 
   pushTouchAimDelta(dx, dy) {
@@ -490,7 +582,7 @@ export class MobileControlsManager {
     if (ix !== 0 || iy !== 0) {
       this.touchAccX -= ix;
       this.touchAccY -= iy;
-      this.sendLookDelta(ix, iy);
+      this._queueLookDelta(ix, iy);
     }
   }
 
@@ -565,11 +657,18 @@ export class MobileControlsManager {
     this.saveGyroPrefs();
   }
 
+  _readScreenAngle() {
+    const raw =
+      typeof screen?.orientation?.angle === "number"
+        ? screen.orientation.angle
+        : typeof window.orientation === "number"
+          ? window.orientation
+          : 0;
+    return ((raw % 360) + 360) % 360;
+  }
+
   getScreenAngle() {
-    if (typeof screen?.orientation?.angle === "number") {
-      return screen.orientation.angle;
-    }
-    return typeof window.orientation === "number" ? window.orientation : 0;
+    return this._screenAngle;
   }
 
   async enableGyro() {
@@ -618,11 +717,12 @@ export class MobileControlsManager {
     if (this._onDeviceOrientation) window.removeEventListener("deviceorientation", this._onDeviceOrientation);
 
     this.gyroActive = true;
-    this.lastOrientation = null;
+    this._hasLastOrientation = false;
     this.lastMotionTime = 0;
     this.gyroAccX = 0;
     this.gyroAccY = 0;
     this._gotMotionRate = false;
+    this._screenAngle = this._readScreenAngle();
 
     this._onDeviceMotion = (e) => {
       if (!this.gyroActive || this.editMode) return;
@@ -633,14 +733,19 @@ export class MobileControlsManager {
 
       const rr = e.rotationRate;
       if (!rr || (rr.alpha == null && rr.beta == null && rr.gamma == null)) return;
-      this._gotMotionRate = true;
+      if (!this._gotMotionRate) {
+        this._gotMotionRate = true;
+        if (this._onDeviceOrientation) {
+          window.removeEventListener("deviceorientation", this._onDeviceOrientation);
+        }
+      }
 
       // Use real elapsed frame time (fixes iOS Safari reporting e.interval in seconds instead of ms)
       const now = performance.now();
       const dt = this.lastMotionTime > 0 ? clamp((now - this.lastMotionTime) / 1000, 0.004, 0.05) : 0.016;
       this.lastMotionTime = now;
 
-      const angle = ((this.getScreenAngle() % 360) + 360) % 360;
+      const angle = this._screenAngle;
       // W3C DeviceMotionEventRotationRate:
       // beta  = rotation around device X-axis (short edge)
       // gamma = rotation around device Y-axis (long edge)
@@ -692,13 +797,16 @@ export class MobileControlsManager {
     this._onDeviceOrientation = (e) => {
       if (!this.gyroActive || this.editMode || this._gotMotionRate) return;
       if (this.gyroPrefs.onlyAds && this.activeAdsControls.size === 0) {
-        this.lastOrientation = null;
+        this._hasLastOrientation = false;
         return;
       }
       if (e.alpha == null || e.beta == null || e.gamma == null) return;
 
-      if (!this.lastOrientation) {
-        this.lastOrientation = { alpha: e.alpha, beta: e.beta, gamma: e.gamma };
+      if (!this._hasLastOrientation) {
+        this.lastOrientation.alpha = e.alpha;
+        this.lastOrientation.beta = e.beta;
+        this.lastOrientation.gamma = e.gamma;
+        this._hasLastOrientation = true;
         return;
       }
 
@@ -711,12 +819,14 @@ export class MobileControlsManager {
       if (dBeta < -180) dBeta += 360;
 
       const dGamma = e.gamma - this.lastOrientation.gamma;
-      this.lastOrientation = { alpha: e.alpha, beta: e.beta, gamma: e.gamma };
+      this.lastOrientation.alpha = e.alpha;
+      this.lastOrientation.beta = e.beta;
+      this.lastOrientation.gamma = e.gamma;
 
       // Ignore Euler gimbal-lock jump frames (e.g. gamma flipping +89° -> -89°)
       if (Math.abs(dGamma) > 60 || Math.abs(dBeta) > 60) return;
 
-      const angle = ((this.getScreenAngle() % 360) + 360) % 360;
+      const angle = this._screenAngle;
       let dx;
       let dy;
       if (angle === 90) {
@@ -738,8 +848,8 @@ export class MobileControlsManager {
       this.applyGyroDelta(dx * sens, dy * sens * ySign);
     };
 
-    window.addEventListener("devicemotion", this._onDeviceMotion);
-    window.addEventListener("deviceorientation", this._onDeviceOrientation);
+    window.addEventListener("devicemotion", this._onDeviceMotion, { passive: true });
+    window.addEventListener("deviceorientation", this._onDeviceOrientation, { passive: true });
 
     this.onGyroStatus({ active: true, text: "Giroskop faol" });
     return true;
@@ -750,9 +860,9 @@ export class MobileControlsManager {
     this.gyroActive = false;
     if (this._onDeviceMotion) window.removeEventListener("devicemotion", this._onDeviceMotion);
     if (this._onDeviceOrientation) window.removeEventListener("deviceorientation", this._onDeviceOrientation);
-    this.lastOrientation = null;
+    this._hasLastOrientation = false;
     this.lastMotionTime = 0;
-    this.onLookEnd();
+    this._endLook();
     this.onGyroStatus({ active: false, text: "Giroskop o‘chirilgan" });
   }
 
@@ -765,7 +875,7 @@ export class MobileControlsManager {
     if (ix !== 0 || iy !== 0) {
       this.gyroAccX -= ix;
       this.gyroAccY -= iy;
-      this.sendLookDelta(ix, iy);
+      this._queueLookDelta(ix, iy);
     }
   }
 }

@@ -9,7 +9,7 @@
   <title>GameCloud — Brauzer O‘yin Platformasi</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='14' fill='%2308101f'%3EGC%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=ram3" />
 </head>
 <body>
   <header class="topbar">
@@ -311,9 +311,9 @@
                   <div class="opt-field">
                     <label for="qualitySelect">Protsessor / Grafika</label>
                     <select id="qualitySelect">
-                      <option value="ultra">⚡ Ultra-yengil — 480×270 (Kuchsiz tel / PC)</option>
-                      <option value="fast">Tez — 640×360 (60 FPS, kam RAM)</option>
-                      <option value="balanced">Muvozanat — 800×450 (Telefon tavsiya)</option>
+                      <option value="ultra">⚡ Ultra-yengil (3GB RAM) — 480×270</option>
+                      <option value="fast">Tez (Yengil, 60 FPS) — 640×360</option>
+                      <option value="balanced">Muvozanat — 800×450</option>
                       <option value="high">Yuqori — 960×540</option>
                       <option value="pc">PC HD — 1024×576</option>
                     </select>
@@ -395,6 +395,6 @@
   </div>
 
   <script src="./vendor/cs16-wasm/xash-cs.js?v=audio2"></script>
-  <script type="module" src="app.js?v=audio2"></script>
+  <script type="module" src="app.js?v=ram3"></script>
 </body>
 </html>

@@ -32,45 +32,73 @@ function patchLiblistGam(bytes) {
   return new TextEncoder().encode(`${text.trimEnd()}\ngamedll_linux "dlls/cs.so"\n`);
 }
 
-function getGraphicsSettingsForQuality(quality) {
-  if (quality === "ultra") {
-    return {
-      maxSize: "256",
-      vidScale: "0.65",
-      anisotropy: "1",
-      minModels: "1",
-      hiModels: "0",
-      lowEnd: true
-    };
+function toOwnedUint8Array(b) {
+  if (!(b instanceof Uint8Array)) {
+    return new Uint8Array(b);
   }
-  if (quality === "fast") {
-    return {
-      maxSize: "512",
-      vidScale: "0.8",
-      anisotropy: "2",
-      minModels: "1",
-      hiModels: "0",
-      lowEnd: true
-    };
-  }
-  if (quality === "balanced") {
-    return {
-      maxSize: "512",
-      vidScale: "0.9",
-      anisotropy: "4",
-      minModels: "0",
-      hiModels: "1",
-      lowEnd: false
-    };
-  }
-  return {
-    maxSize: "1024",
-    vidScale: "1.0",
-    anisotropy: "8",
+  return b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? b : b.slice();
+}
+
+const GRAPHICS_PRESETS = {
+  ultra: {
+    maxSize: "256",
+    anisotropy: "1",
+    decals: "0",
+    dynamic: "0",
+    detail: "0",
+    minModels: "1",
+    hiModels: "0",
+    lowEnd: true,
+    resW: 480
+  },
+  fast: {
+    maxSize: "512",
+    anisotropy: "1",
+    decals: "16",
+    dynamic: "0",
+    detail: "0",
+    minModels: "1",
+    hiModels: "0",
+    lowEnd: true,
+    resW: 640
+  },
+  balanced: {
+    maxSize: "512",
+    anisotropy: "2",
+    decals: "32",
+    dynamic: "0",
+    detail: "0",
     minModels: "0",
     hiModels: "1",
-    lowEnd: false
-  };
+    lowEnd: false,
+    resW: 800
+  },
+  high: {
+    maxSize: "512",
+    anisotropy: "4",
+    decals: "64",
+    dynamic: "1",
+    detail: "0",
+    minModels: "0",
+    hiModels: "1",
+    lowEnd: false,
+    resW: 960
+  },
+  pc: {
+    maxSize: "1024",
+    anisotropy: "4",
+    decals: "64",
+    dynamic: "1",
+    detail: "0",
+    minModels: "0",
+    hiModels: "1",
+    lowEnd: false,
+    resW: 1024
+  }
+};
+
+function getGraphicsSettingsForQuality(quality) {
+  return GRAPHICS_PRESETS[quality] || GRAPHICS_PRESETS.balanced;
 }
 
 /**
@@ -155,13 +183,43 @@ export class XashLauncher {
     this.virtualFinger = null;
     this.audioContext = null;
     this._cursorObserver = null;
+    this._resizeObserver = null;
     this._lastCursor = null;
+    this._launchWidth = 1024;
+    this._canvasRect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    this._scrollX = 0;
+    this._scrollY = 0;
     this._bindCanvasInputHooks();
+  }
+
+  _updateCanvasMetrics() {
+    if (!this.canvas) return;
+    const r = this.canvas.getBoundingClientRect();
+    this._canvasRect.left = r.left;
+    this._canvasRect.top = r.top;
+    this._canvasRect.right = r.right;
+    this._canvasRect.bottom = r.bottom;
+    this._canvasRect.width = r.width;
+    this._canvasRect.height = r.height;
+    this._scrollX = window.scrollX || 0;
+    this._scrollY = window.scrollY || 0;
   }
 
   _bindCanvasInputHooks() {
     if (!this.canvas || this._hooksBound) return;
     this._hooksBound = true;
+
+    // Cache canvas rect & scroll offsets off the hot path (0 getBoundingClientRect/scrollX reads during look)
+    const refreshMetrics = () => this._updateCanvasMetrics();
+    if (typeof ResizeObserver === "function") {
+      this._resizeObserver = new ResizeObserver(refreshMetrics);
+      this._resizeObserver.observe(this.canvas);
+    }
+    window.addEventListener("resize", refreshMetrics, { passive: true });
+    window.addEventListener("scroll", refreshMetrics, { passive: true });
+    document.addEventListener("fullscreenchange", refreshMetrics);
+    document.addEventListener("webkitfullscreenchange", refreshMetrics);
+    this._updateCanvasMetrics();
 
     // Guard canvas.requestPointerLock so Xash3D/SDL2 never hijacks taps when mobile HUD is active.
     // On PC, Xash3D/SDL2 natively calls requestPointerLock in FPS gameplay and exits it in menus!
@@ -244,7 +302,8 @@ export class XashLauncher {
       renderWidth = null,
       renderHeight = null,
       quality = "balanced",
-      mobileMode = false
+      mobileMode = false,
+      lowRamMode = false
     } = config;
     this.audioContext = audioContext;
 
@@ -257,7 +316,7 @@ export class XashLauncher {
     const gl = this.canvas.getContext("webgl2", {
       alpha: false,
       depth: true,
-      stencil: true,
+      stencil: false,
       antialias: false,
       powerPreference: "high-performance",
       preserveDrawingBuffer: false
@@ -286,9 +345,14 @@ export class XashLauncher {
     const renderH = renderHeight || this.canvas.height || 576;
     this.canvas.width = renderW;
     this.canvas.height = renderH;
+    this._launchWidth = renderW;
+    this._updateCanvasMetrics();
 
-    const { maxSize, vidScale, anisotropy, minModels, hiModels, lowEnd } = getGraphicsSettingsForQuality(quality);
+    const { maxSize, anisotropy, decals, dynamic, detail, minModels, hiModels, lowEnd } =
+      getGraphicsSettingsForQuality(quality);
     const startingInMenu = !startMap || startMap === "menu";
+    const parsedBots = Number(botCount) || 0;
+    const maxPlayers = startingInMenu ? "16" : String(Math.max(4, Math.min(16, parsedBots + 2)));
 
     const args = [
       "-windowed",
@@ -305,7 +369,7 @@ export class XashLauncher {
       "+hostname",
       "GameCloud",
       "+bot_quota",
-      String(botCount),
+      String(parsedBots),
       "+bot_difficulty",
       "1",
       "+bot_join_after_player",
@@ -319,7 +383,7 @@ export class XashLauncher {
       "+mp_freezetime",
       "0",
       "+maxplayers",
-      "16",
+      maxPlayers,
       "+touch_config_file",
       "touch.cfg",
       "+touch_enable",
@@ -346,9 +410,11 @@ export class XashLauncher {
       "+voice_forcemicrecord",
       "0",
       "+fps_max",
-      "60",
+      mobileMode ? "65" : "100",
+      "+vid_highdpi",
+      "0",
       "+vid_scale",
-      vidScale,
+      "1.0",
       "+gl_max_size",
       maxSize,
       "+gl_round_down",
@@ -366,6 +432,34 @@ export class XashLauncher {
       "+gl_polyoffset",
       "0.1",
       "+gl_clear",
+      "1",
+      "+gl_stencilbits",
+      "0",
+      "+r_shadows",
+      "0",
+      "+gl_msaa",
+      "0",
+      "+gl_msaa_samples",
+      "0",
+      "+r_large_lightmaps",
+      "0",
+      "+r_ripple",
+      "0",
+      "+r_traceglow",
+      "0",
+      "+r_detailtextures",
+      detail,
+      "+r_dynamic",
+      dynamic,
+      "+r_decals",
+      decals,
+      "+mp_decals",
+      decals,
+      "+hpk_maxsize",
+      "0.5",
+      "+gl_vbo",
+      "1",
+      "+gl_vbo_dlightmode",
       "1",
       "+r_lighting_extended",
       "1",
@@ -389,26 +483,22 @@ export class XashLauncher {
       "0"
     ];
 
-    if (mobileMode || lowEnd) {
+    if (lowRamMode || mobileMode || lowEnd) {
       args.push(
+        "+host_lowmemorymode",
+        "1",
         "+cl_shadows",
         "0",
         "+cl_weather",
         "0",
-        "+max_shells",
+        "+cl_gunsmoke",
         "0",
-        "+max_smokepuffs",
+        "+cl_weapon_sparks",
         "0",
-        "+r_dynamic",
+        "+cl_weapon_wallpuff",
         "0",
-        "+r_detailtextures",
-        "0",
-        "+mp_decals",
-        lowEnd ? "0" : "32",
-        "+r_decals",
-        lowEnd ? "0" : "32",
         "+cl_corpsestay",
-        lowEnd ? "5" : "30"
+        lowEnd ? "5" : "20"
       );
     }
 
@@ -470,9 +560,9 @@ export class XashLauncher {
           selfRef.onStatus("Fayllar yozilmoqda...");
           const fs = this.FS;
           let count = 0;
-          const availableMaps = [];
+          const scannedMaps = [];
 
-          // Stream entries into Emscripten FS and delete JS-side buffers incrementally to lower peak RAM
+          // Zero-copy MEMFS mount: transfer tightly-sized ArrayBuffers with { canOwn: true }
           for (const [relPath, bytes] of unpacked.files.entries()) {
             unpacked.files.delete(relPath);
             const target = `/rodir/${relPath}`;
@@ -483,7 +573,7 @@ export class XashLauncher {
             const lower = relPath.toLowerCase();
             if (lower.startsWith("cstrike/maps/") && lower.endsWith(".bsp")) {
               const mapName = relPath.slice("cstrike/maps/".length, -4);
-              if (mapName) availableMaps.push(mapName);
+              if (mapName) scannedMaps.push(mapName);
             }
             let dataToWrite = bytes;
             if (lower === "cstrike/liblist.gam") {
@@ -493,13 +583,13 @@ export class XashLauncher {
             } else if (lower === "cstrike/userconfig.cfg") {
               dataToWrite = patchUserConfigCfg(bytes, quality);
             }
-            fs.writeFile(target, dataToWrite);
+            fs.writeFile(target, toOwnedUint8Array(dataToWrite), { canOwn: true });
             count += 1;
           }
 
           if (extrasBytes) {
             ensureDir(fs, "/rodir/valve");
-            fs.writeFile("/rodir/valve/extras.pk3", extrasBytes);
+            fs.writeFile("/rodir/valve/extras.pk3", toOwnedUint8Array(extrasBytes), { canOwn: true });
             extrasBytes = null;
             count += 1;
           }
@@ -508,14 +598,24 @@ export class XashLauncher {
           // Empty touch.cfg so enabling touch-look never draws built-in missing-texture bitmap buttons
           fs.writeFile(
             "/rodir/cstrike/touch.cfg",
-            new TextEncoder().encode("// GameCloud custom HUD\ntouch_removeall\n")
+            toOwnedUint8Array(new TextEncoder().encode("// GameCloud custom HUD\ntouch_removeall\n")),
+            { canOwn: true }
           );
           // Dynamically generate mapcycle.txt matching only maps present in the loaded pack
+          const keptMapsList = Array.isArray(unpacked.keptMaps)
+            ? unpacked.keptMaps
+            : unpacked.keptMaps instanceof Set
+              ? Array.from(unpacked.keptMaps)
+              : null;
+          const availableMaps = Array.from(
+            new Set(keptMapsList && keptMapsList.length > 0 ? keptMapsList : scannedMaps)
+          );
           if (availableMaps.length > 0) {
             availableMaps.sort();
             fs.writeFile(
               "/rodir/cstrike/mapcycle.txt",
-              new TextEncoder().encode(`${availableMaps.join("\n")}\n`)
+              toOwnedUint8Array(new TextEncoder().encode(`${availableMaps.join("\n")}\n`)),
+              { canOwn: true }
             );
           }
 
@@ -529,7 +629,8 @@ export class XashLauncher {
           // Defer onReady until after Emscripten's callMain() has initialized engine command subsystem
           setTimeout(() => {
             if (selfRef.running) {
-              if (selfRef.touchLookEnabled) selfRef.sendCommand("touch_removeall");
+              selfRef._updateCanvasMetrics();
+              if (selfRef.touchLookEnabled) selfRef.sendCommand("touch_removeall", true);
               selfRef.onReady();
             }
           }, 250);
@@ -550,11 +651,11 @@ export class XashLauncher {
         locateFile: (p) => filesMap[p] || p,
         print: (line) => {
           const msg = String(line);
-          console.log(msg);
           this.onLog(msg);
           if (/Spawn Server:|level loaded at|Custom resource propagation complete|Scoring will not start/i.test(msg)) {
             if (!this.inGame) {
               this.inGame = true;
+              this._updateCanvasMetrics();
               this.onMapLoaded();
             }
           } else if (/Host_EndGame:|disconnected from server|Server shutdown/i.test(msg)) {
@@ -567,7 +668,7 @@ export class XashLauncher {
         },
         printErr: (line) => {
           const msg = `[Err] ${String(line)}`;
-          console.log(msg);
+          console.warn(msg);
           this.onLog(msg);
         }
       });
@@ -580,14 +681,17 @@ export class XashLauncher {
     }
   }
 
-  sendCommand(cmd) {
-    if (!this.em || !this.running || !cmd.trim()) return;
+  sendCommand(cmd, quiet = false) {
+    if (!this.em || !this.running || !cmd) return;
     const trimmed = cmd.trim();
+    if (!trimmed) return;
     try {
       if (typeof this.em.ccall === "function") {
         this.em.ccall("Cmd_ExecuteString", null, ["string"], [trimmed]);
       }
-      this.onLog(`> ${trimmed}`);
+      if (!quiet && !/^[+-]/.test(trimmed)) {
+        this.onLog(`> ${trimmed}`);
+      }
       if (/^disconnect\b/i.test(trimmed)) {
         this.inGame = false;
         document.exitPointerLock?.();
@@ -605,16 +709,17 @@ export class XashLauncher {
   enableTouchLookMode() {
     if (!this.running || this.touchLookEnabled) return;
     this.touchLookEnabled = true;
-    this.sendCommand('touch_config_file "touch.cfg"');
-    this.sendCommand("touch_enable 1");
-    this.sendCommand("touch_removeall");
-    this.sendCommand("touch_in_menu 0");
-    this.sendCommand("touch_nonlinear_look 0");
-    this.sendCommand("touch_yaw 180");
-    this.sendCommand("touch_pitch 135");
+    this._updateCanvasMetrics();
+    this.sendCommand('touch_config_file "touch.cfg"', true);
+    this.sendCommand("touch_enable 1", true);
+    this.sendCommand("touch_removeall", true);
+    this.sendCommand("touch_in_menu 0", true);
+    this.sendCommand("touch_nonlinear_look 0", true);
+    this.sendCommand("touch_yaw 180", true);
+    this.sendCommand("touch_pitch 135", true);
     setTimeout(() => {
       if (this.running && this.touchLookEnabled) {
-        this.sendCommand("touch_removeall");
+        this.sendCommand("touch_removeall", true);
       }
     }, 200);
   }
@@ -626,7 +731,7 @@ export class XashLauncher {
     if (!this.running || !this.touchLookEnabled) return;
     this.endLookTouch();
     this.touchLookEnabled = false;
-    this.sendCommand("touch_enable 0");
+    this.sendCommand("touch_enable 0", true);
   }
 
   /**
@@ -650,8 +755,8 @@ export class XashLauncher {
       identifier: finger.id,
       clientX: finger.x,
       clientY: finger.y,
-      pageX: finger.x + window.scrollX,
-      pageY: finger.y + window.scrollY,
+      pageX: finger.x + this._scrollX,
+      pageY: finger.y + this._scrollY,
       screenX: finger.x,
       screenY: finger.y,
       target: this.canvas
@@ -671,8 +776,13 @@ export class XashLauncher {
   sendLookDelta(dx, dy) {
     if (!this.running || !this.canvas) return;
 
+    const rect = this._canvasRect;
+    if (rect.width < 10 || rect.height < 10) {
+      this._updateCanvasMetrics();
+      if (rect.width < 10 || rect.height < 10) return;
+    }
+
     if (document.pointerLockElement === this.canvas) {
-      const rect = this.canvas.getBoundingClientRect();
       const cx = Math.round(rect.left + rect.width / 2);
       const cy = Math.round(rect.top + rect.height / 2);
       this.canvas.dispatchEvent(
@@ -694,8 +804,6 @@ export class XashLauncher {
       this.enableTouchLookMode();
     }
 
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width < 10 || rect.height < 10) return;
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const margin = 36;
@@ -716,7 +824,8 @@ export class XashLauncher {
       nextY > rect.bottom - margin
     ) {
       this._dispatchTouch("touchend", this.virtualFinger);
-      this.virtualFinger = { id: 42, x: cx, y: cy };
+      this.virtualFinger.x = cx;
+      this.virtualFinger.y = cy;
       this._dispatchTouch("touchstart", this.virtualFinger);
       this.virtualFinger.x = cx + dx;
       this.virtualFinger.y = cy + dy;
@@ -735,20 +844,27 @@ export class XashLauncher {
    */
   applyLivePerformancePreset(quality) {
     if (!this.running) return;
-    const { vidScale, anisotropy, minModels, hiModels, lowEnd } = getGraphicsSettingsForQuality(quality);
+    const { anisotropy, decals, dynamic, minModels, hiModels, lowEnd, resW } =
+      getGraphicsSettingsForQuality(quality);
+    const launchW = this._launchWidth || this.canvas?.width || 1024;
+    const vidScale = Math.max(0.5, Math.min(1.0, resW / launchW)).toFixed(2);
+    const fx = lowEnd ? "0" : "1";
     this.sendCommand(`vid_scale "${vidScale}"`);
     this.sendCommand(`gl_anisotropy "${anisotropy}"`);
     this.sendCommand(`cl_himodels "${hiModels}"`);
     this.sendCommand(`cl_minmodels "${minModels}"`);
-    this.sendCommand(`r_dynamic "${lowEnd ? 0 : 1}"`);
-    this.sendCommand(`cl_shadows "${lowEnd ? 0 : 1}"`);
-    this.sendCommand(`mp_decals "${lowEnd ? 0 : 64}"`);
-    this.sendCommand(`r_decals "${lowEnd ? 0 : 64}"`);
-    this.sendCommand(`max_shells "${lowEnd ? 0 : 30}"`);
-    this.sendCommand(`max_smokepuffs "${lowEnd ? 0 : 30}"`);
+    this.sendCommand(`r_dynamic "${dynamic}"`);
+    this.sendCommand(`cl_shadows "${fx}"`);
+    this.sendCommand(`cl_gunsmoke "${fx}"`);
+    this.sendCommand(`cl_weapon_sparks "${fx}"`);
+    this.sendCommand(`cl_weapon_wallpuff "${fx}"`);
+    this.sendCommand(`mp_decals "${decals}"`);
+    this.sendCommand(`r_decals "${decals}"`);
     if (quality === "ultra") {
       this.sendCommand("bot_quota 2");
       this.sendCommand("cl_showfps 1");
+    } else {
+      this.sendCommand("cl_showfps 0");
     }
   }
 

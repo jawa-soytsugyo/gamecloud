@@ -1,6 +1,6 @@
-import { GameDeviceStorage, formatBytes } from "./games/device-storage.js";
-import { XashLauncher } from "./games/xash-launcher.js?v=audio2";
-import { MobileControlsManager } from "./games/mobile-controls.js";
+import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=ram3";
+import { XashLauncher } from "./games/xash-launcher.js?v=ram3";
+import { MobileControlsManager } from "./games/mobile-controls.js?v=ram3";
 
 const BASE_PACK = {
   id: "cs16:base-v1",
@@ -19,16 +19,19 @@ const PC_EXTRA_PACK = {
 };
 
 const VALID_AUTO_PACK_IDS = new Set([BASE_PACK.id, PC_EXTRA_PACK.id]);
+const EXTRA_ONLY_MAPS = new Set(["cs_office", "de_aztec", "de_cbble", "de_dust"]);
 
 const PACK_CONFIG = {
   pc: {
     gameId: "cs16",
-    requiredPacks: [BASE_PACK, PC_EXTRA_PACK],
-    approxLabel: "~185 MB"
+    requiredPacks: [BASE_PACK],
+    optionalPacks: [PC_EXTRA_PACK],
+    approxLabel: "~153 MB, yengil"
   },
   mobile: {
     gameId: "cs16-mobile",
     requiredPacks: [BASE_PACK],
+    optionalPacks: [],
     approxLabel: "~153 MB, yengil"
   }
 };
@@ -41,7 +44,39 @@ const QUALITY_RESOLUTIONS = {
   pc: { w: 1024, h: 576 }
 };
 
-const PREFS_KEY = "gamecloud_cs16_prefs_v1";
+const PREFS_KEY = "gamecloud_cs16_prefs_v2";
+const LEGACY_PREFS_KEY = "gamecloud_cs16_prefs_v1";
+
+function detectHardwareProfile() {
+  const cores = navigator.hardwareConcurrency || 4;
+  const ram = navigator.deviceMemory || null;
+  let gpuRenderer = "";
+  try {
+    const c = document.createElement("canvas");
+    c.width = 1;
+    c.height = 1;
+    const gl = c.getContext("webgl2") || c.getContext("webgl");
+    if (gl) {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        gpuRenderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+      }
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+  } catch {
+    gpuRenderer = "";
+  }
+  const weakGpu =
+    /Intel.*(UHD|HD)\s*[456]\d\d|Mali-[GT][1-5]|Adreno.*(3\d\d|4\d\d|5\d\d|61\d)|PowerVR|SwiftShader|Apple A[0-9]\b/i.test(
+      gpuRenderer
+    );
+  const isLowRam = Boolean((ram !== null && ram <= 4) || (cores <= 4 && ram === null));
+  const isWeakHw = Boolean(weakGpu || isLowRam || cores <= 4);
+  return { cores, ram, gpuRenderer, weakGpu, isLowRam, isWeakHw };
+}
+
+const HW_PROFILE = detectHardwareProfile();
+let loadedMaps = new Set();
 
 const GAMES = [
   {
@@ -213,9 +248,27 @@ for (const evt of ["keydown", "keyup", "keypress"]) {
   });
 }
 
-function appendConsoleLog(text) {
-  xashConsoleLog.textContent += `${text}\n`;
+const MAX_CONSOLE_LINES = 140;
+const consoleRing = [];
+let consoleFlushScheduled = false;
+
+function flushConsoleDom() {
+  consoleFlushScheduled = false;
+  if (currentMode === "mobile" || toolsSidebar.classList.contains("hidden")) return;
+  xashConsoleLog.textContent = consoleRing.join("\n") + (consoleRing.length ? "\n" : "");
   xashConsoleLog.scrollTop = xashConsoleLog.scrollHeight;
+}
+
+function appendConsoleLog(text) {
+  consoleRing.push(String(text));
+  if (consoleRing.length > MAX_CONSOLE_LINES) {
+    consoleRing.splice(0, consoleRing.length - MAX_CONSOLE_LINES);
+  }
+  if (currentMode === "mobile" || toolsSidebar.classList.contains("hidden")) return;
+  if (!consoleFlushScheduled) {
+    consoleFlushScheduled = true;
+    requestAnimationFrame(flushConsoleDom);
+  }
 }
 
 window.addEventListener("error", (event) => {
@@ -279,11 +332,10 @@ function applyModeDefaults(mode, loadSavedForMode = true) {
   modePcBtn.classList.toggle("active", !isMob);
   modeMobileBtn.classList.toggle("active", isMob);
 
-  const cores = navigator.hardwareConcurrency || 4;
-  const ram = navigator.deviceMemory || null;
+  const { cores, ram, isLowRam, isWeakHw } = HW_PROFILE;
   deviceModeBadge.textContent = isMob
-    ? `📱 Telefon rejimi (${cores} yadro${ram ? ` • ${ram} GB RAM` : ""}) • WASM + Giroskop`
-    : "💻 PC va 📱 Telefon Chrome • WebAssembly + IndexedDB";
+    ? `📱 Telefon rejimi (${cores} yadro${ram ? ` • ${ram} GB RAM` : ""}) • Yengil WASM`
+    : `💻 PC rejimi (${cores} yadro${ram ? ` • ${ram} GB RAM` : ""}) • Yengil WASM`;
 
   let restored = false;
   if (loadSavedForMode) {
@@ -293,8 +345,12 @@ function applyModeDefaults(mode, loadSavedForMode = true) {
         if (p.name) playerNameInput.value = p.name;
         if (p.map) startMapSelect.value = p.map;
         if (p.quality && QUALITY_RESOLUTIONS[p.quality]) qualitySelect.value = p.quality;
-        if (p.bots) botCountSelect.value = String(p.bots);
+        if (p.bots !== undefined && p.bots !== "") botCountSelect.value = String(p.bots);
         restored = true;
+      } else {
+        // Carry over player nickname only from legacy v1 prefs so heavy old quality/bot defaults upgrade smoothly
+        const legacy = JSON.parse(localStorage.getItem(`${LEGACY_PREFS_KEY}_${currentMode}`) || "null");
+        if (legacy?.name) playerNameInput.value = legacy.name;
       }
     } catch {
       // Ignore
@@ -302,13 +358,12 @@ function applyModeDefaults(mode, loadSavedForMode = true) {
   }
 
   if (!restored) {
-    const isWeakHw = (ram && ram <= 4) || cores <= 4;
     if (isMob) {
-      qualitySelect.value = ram && ram <= 2 ? "ultra" : isWeakHw ? "fast" : "balanced";
-      botCountSelect.value = isWeakHw ? "2" : "4";
+      qualitySelect.value = isLowRam || isWeakHw ? "ultra" : "fast";
+      botCountSelect.value = isLowRam || isWeakHw ? "2" : "4";
     } else {
-      qualitySelect.value = isWeakHw ? "fast" : "pc";
-      botCountSelect.value = isWeakHw ? "4" : "9";
+      qualitySelect.value = isLowRam ? "ultra" : isWeakHw ? "fast" : "high";
+      botCountSelect.value = isWeakHw ? "4" : "6";
     }
   }
 
@@ -595,6 +650,8 @@ function ensureXashLauncher() {
       onReady: () => {
         logStage("onReady");
         setLaunchOverlayVisible(false);
+        document.body.classList.add("game-active");
+        xashCanvasWrap.classList.add("game-running");
         if (currentMode === "mobile") {
           const startedInMenu = startMapSelect.value === "menu";
           // In Main Menu (Asosiy menyu), keep touch HUD hidden so taps hit Multiplayer / Create game / Ok directly!
@@ -620,6 +677,8 @@ function ensureXashLauncher() {
         }
       },
       onExit: () => {
+        document.body.classList.remove("game-active");
+        xashCanvasWrap.classList.remove("game-running");
         releaseScreenWakeLock();
         setMobileHudEnabled(false);
         setNumpadVisible(false);
@@ -713,8 +772,11 @@ async function startRealCs16() {
   const cfg = getActivePackConfig(launchMode);
   const chosenMap = startMapSelect.value;
   const chosenQuality = qualitySelect.value;
-  const chosenBots = Number(botCountSelect.value || (isMob ? 5 : 9));
+  const chosenBots = botCountSelect.value !== "" ? Number(botCountSelect.value) : isMob ? 2 : 4;
   const chosenName = playerNameInput.value;
+  const lowRamMode = Boolean(
+    HW_PROFILE.isLowRam || isMob || chosenQuality === "ultra" || chosenQuality === "fast"
+  );
   savePrefs(launchMode);
 
   const abortCtrl = new AbortController();
@@ -760,15 +822,20 @@ async function startRealCs16() {
     }
 
     const existingIds = new Set(allMetas.map((m) => m.id));
-    const missingReqs = cfg.requiredPacks.filter((req) => !existingIds.has(req.id));
-    const freshDownloaded = new Map();
+    // Only require PC_EXTRA_PACK download when user chooses an extra map or full menu on PC
+    const needsExtraPack =
+      !isMob && (chosenMap === "menu" || EXTRA_ONLY_MAPS.has(chosenMap));
+    const requiredForLaunch = needsExtraPack
+      ? [...cfg.requiredPacks, PC_EXTRA_PACK]
+      : [...cfg.requiredPacks];
+    const missingReqs = requiredForLaunch.filter((req) => !existingIds.has(req.id));
 
     if (missingReqs.length > 0) {
       downloadProgressWrap.classList.remove("hidden");
       downloadProgressBar.style.width = "0%";
       downloadProgressText.textContent = "0%";
       launchStatusText.textContent = isMob
-        ? "Mobil paket telefoningizga yuklanmoqda..."
+        ? "Yengil paket telefoningizga yuklanmoqda..."
         : "O‘yin fayllari yuklanmoqda...";
       logStage(`download start (${missingReqs.map((r) => r.name).join(", ")})`);
 
@@ -776,7 +843,7 @@ async function startRealCs16() {
       let completedBytes = 0;
 
       for (const req of missingReqs) {
-        const saved = await storage.downloadChunkedPack({
+        const savedMeta = await storage.downloadChunkedPack({
           id: req.id,
           gameId: req.gameId,
           name: req.name,
@@ -789,8 +856,8 @@ async function startRealCs16() {
             downloadProgressText.textContent = `${pct}%`;
           }
         });
-        completedBytes += saved.size || req.approxBytes;
-        freshDownloaded.set(req.id, saved);
+        completedBytes += savedMeta.size || req.approxBytes;
+        existingIds.add(req.id);
       }
 
       logStage("download end");
@@ -802,37 +869,46 @@ async function startRealCs16() {
       throw new DOMException("Bekor qilindi", "AbortError");
     }
 
-    // Load binary packs in deterministic order: base pack -> PC extra pack -> custom uploads
-    let packs = [];
-    for (const req of cfg.requiredPacks) {
-      const rec = freshDownloaded.get(req.id) || (await storage.getPack(req.id));
-      if (!rec) throw new Error(`Kesh fayli topilmadi: ${req.name}`);
-      packs.push(rec);
+    // Stream pack IDs in deterministic order (0 MB of compressed ZIPs pinned in JS heap!)
+    const packIds = [BASE_PACK.id];
+    // Include PC_EXTRA_PACK if required OR already cached (worker filters out 56 MB of HL1 bloat automatically)
+    if (needsExtraPack || (!lowRamMode && existingIds.has(PC_EXTRA_PACK.id)) || (chosenMap === "de_nuke" && existingIds.has(PC_EXTRA_PACK.id)) || (chosenMap === "cs_italy" && existingIds.has(PC_EXTRA_PACK.id))) {
+      if (existingIds.has(PC_EXTRA_PACK.id)) {
+        packIds.push(PC_EXTRA_PACK.id);
+      }
     }
-    freshDownloaded.clear();
-
     const customMetas = allMetas.filter((m) => m.isCustom && (m.gameId === cfg.gameId || m.gameId === "cs16"));
+    const customPackIds = [];
     for (const cm of customMetas) {
-      const rec = await storage.getPack(cm.id);
-      if (rec) packs.push(rec);
+      packIds.push(cm.id);
+      customPackIds.push(cm.id);
     }
 
     if (missingReqs.length === 0) {
-      logStage(`Keshdan topildi (${formatBytes(packs.reduce((s, p) => s + (p.size || 0), 0))})`);
+      logStage("Keshdan topildi (oqimli ochish)");
     }
 
     downloadProgressWrap.classList.add("hidden");
-    launchStatusText.textContent = "Fayllar ochilmoqda (fon rejimida)...";
-    logStage("unzip start");
+    launchStatusText.textContent = lowRamMode
+      ? "Tezkor kam-RAM rejimida ochilmoqda..."
+      : "Fayllar ochilmoqda (fon rejimida)...";
+    logStage(`unzip start (lowRam=${lowRamMode}, map=${chosenMap})`);
     await nextFrame();
 
     let unpacked;
     try {
-      unpacked = await storage.unpackPacks(packs, abortCtrl.signal);
+      unpacked = await storage.unpackPacksByIds(
+        packIds,
+        {
+          selectedMap: chosenMap,
+          lowRamMode,
+          customPackIds
+        },
+        abortCtrl.signal
+      );
     } catch (unpackErr) {
       if (unpackErr?.name !== "AbortError") {
-        // Evict corrupted auto-cached packs so user can immediately retry cleanly
-        for (const req of cfg.requiredPacks) {
+        for (const req of requiredForLaunch) {
           await storage.deletePack(req.id).catch(() => {});
         }
         await refreshCacheUI().catch(() => {});
@@ -840,22 +916,23 @@ async function startRealCs16() {
       }
       throw unpackErr;
     }
-    packs = null;
-    logStage(`unzip end (${unpacked.files.size} files)`);
+    loadedMaps = new Set((unpacked.keptMaps || []).map((m) => m.toLowerCase()));
+    const mbInfo = unpacked.stats ? `, ${formatBytes(unpacked.stats.totalBytes)}` : "";
+    logStage(`unzip end (${unpacked.files.size} files${mbInfo})`);
 
     if (abortCtrl.signal.aborted) {
       throw new DOMException("Bekor qilindi", "AbortError");
     }
 
     launchStatusText.textContent = isMob
-      ? "CS 1.6 telefon protsessorida ishga tushmoqda..."
+      ? "CS 1.6 yengil rejimda ishga tushmoqda..."
       : "WASM dvigatel ishga tushirilmoqda...";
     logStage("engine init start");
     await nextFrame();
 
     const res =
       QUALITY_RESOLUTIONS[chosenQuality] ||
-      (isMob ? QUALITY_RESOLUTIONS.balanced : QUALITY_RESOLUTIONS.pc);
+      (isMob ? QUALITY_RESOLUTIONS.fast : QUALITY_RESOLUTIONS.high);
 
     const launcher = ensureXashLauncher();
     hasBootedEngine = true;
@@ -868,8 +945,10 @@ async function startRealCs16() {
       renderWidth: res.w,
       renderHeight: res.h,
       quality: chosenQuality,
-      mobileMode: isMob
+      mobileMode: isMob,
+      lowRamMode
     });
+    unpacked = null;
     succeeded = true;
   } catch (err) {
     downloadProgressWrap.classList.add("hidden");
@@ -913,6 +992,8 @@ function closeCs16Modal() {
     activeLaunchAbort.abort();
     activeLaunchAbort = null;
   }
+  document.body.classList.remove("game-active");
+  xashCanvasWrap.classList.remove("game-running");
   mobileSettingsDrawer.classList.add("hidden");
   setNumpadVisible(false);
   cs16Modal.classList.add("hidden");
@@ -971,6 +1052,9 @@ modeMobileBtn.addEventListener("click", () => {
 
 toggleToolsBtn.addEventListener("click", () => {
   toolsSidebar.classList.toggle("hidden");
+  if (!toolsSidebar.classList.contains("hidden")) {
+    flushConsoleDom();
+  }
 });
 
 function toggleStageFullscreen() {
@@ -1053,6 +1137,18 @@ mobileSettingsDrawer.addEventListener("click", (e) => {
   if (!cmdBtn) return;
   const cmd = cmdBtn.dataset.cmd;
   if (cmd.startsWith("map ")) {
+    const targetMap = cmd.slice(4).trim().toLowerCase();
+    if (loadedMaps.size > 0 && !loadedMaps.has(targetMap)) {
+      startMapSelect.value = targetMap;
+      savePrefs(currentMode);
+      xashLauncher?.quit();
+      const u = new URL(window.location.href);
+      u.searchParams.set("play", "cs16");
+      u.searchParams.set("mode", currentMode);
+      u.searchParams.set("map", targetMap);
+      window.location.replace(u.toString());
+      return;
+    }
     xashLauncher?.sendCommand("maxplayers 16");
   }
   xashLauncher?.sendCommand(cmd);
@@ -1171,6 +1267,10 @@ window.addEventListener("resize", updateRotateHint);
 
 renderCatalog();
 loadSavedPrefs();
+const urlMap = urlParams.get("map");
+if (urlMap && Array.from(startMapSelect.options).some((o) => o.value === urlMap)) {
+  startMapSelect.value = urlMap;
+}
 loadNetworkInfo();
 appendConsoleLog("GameCloud tayyor.");
 
