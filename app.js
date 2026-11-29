@@ -1,0 +1,1174 @@
+import { GameDeviceStorage, formatBytes } from "./games/device-storage.js";
+import { XashLauncher } from "./games/xash-launcher.js";
+import { MobileControlsManager } from "./games/mobile-controls.js";
+
+const BASE_PACK = {
+  id: "cs16:base-v1",
+  gameId: "cs16-base",
+  name: "cs16-base.zip",
+  manifestUrl: "./assets/chunks/cs16-base/manifest.json?v=base-v1",
+  approxBytes: 153.4 * 1024 * 1024
+};
+
+const PC_EXTRA_PACK = {
+  id: "cs16:pc-extra-v1",
+  gameId: "cs16-pc-extra",
+  name: "cs16-pc-extra.zip",
+  manifestUrl: "./assets/chunks/cs16-pc-extra/manifest.json?v=extra-v1",
+  approxBytes: 31.5 * 1024 * 1024
+};
+
+const VALID_AUTO_PACK_IDS = new Set([BASE_PACK.id, PC_EXTRA_PACK.id]);
+
+const PACK_CONFIG = {
+  pc: {
+    gameId: "cs16",
+    requiredPacks: [BASE_PACK, PC_EXTRA_PACK],
+    approxLabel: "~185 MB"
+  },
+  mobile: {
+    gameId: "cs16-mobile",
+    requiredPacks: [BASE_PACK],
+    approxLabel: "~153 MB, yengil"
+  }
+};
+
+const QUALITY_RESOLUTIONS = {
+  ultra: { w: 480, h: 270 },
+  fast: { w: 640, h: 360 },
+  balanced: { w: 800, h: 450 },
+  high: { w: 960, h: 540 },
+  pc: { w: 1024, h: 576 }
+};
+
+const PREFS_KEY = "gamecloud_cs16_prefs_v1";
+
+const GAMES = [
+  {
+    id: "cs16",
+    title: "Counter-Strike 1.6",
+    category: "shooter",
+    ready: true,
+    bannerClass: "cs16-art",
+    tagText: "TAYYOR • PC VA TELEFON",
+    description:
+      "Haqiqiy CS 1.6: birinchi kirishda qurilmangiz keshiga saqlanadi, PC’da sichqoncha va telefonda sensor + giroskop bilan ishlaydi.",
+    chips: ["Shooter", "Xash3D WASM", "PC + Mobile", "Giroskop"]
+  },
+  {
+    id: "blur",
+    title: "Blur",
+    category: "racing",
+    ready: false,
+    bannerClass: "blur-art",
+    tagText: "TEZ KUNDA",
+    description: "Power-up effektli poyga o‘yini. Keyingi bosqichda katalogga qo‘shiladi.",
+    chips: ["Poyga", "Arcade Racing", "Navbatda"]
+  },
+  {
+    id: "halflife",
+    title: "Half-Life",
+    category: "shooter",
+    ready: false,
+    bannerClass: "hl-art",
+    tagText: "TEZ KUNDA",
+    description: "Xash3D dvigateli bilan mos klassik o‘yin. Keyingi bosqichda qo‘shiladi.",
+    chips: ["Shooter", "GoldSrc", "Navbatda"]
+  }
+];
+
+const storage = new GameDeviceStorage();
+let xashLauncher = null;
+let mobileControls = null;
+let wakeLock = null;
+let activeFilter = "all";
+let searchTerm = "";
+let isLaunching = false;
+let activeLaunchAbort = null;
+let hasBootedEngine = false;
+let cacheUiSeq = 0;
+let lanInfo = null;
+
+const isMobileDevice =
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+  Boolean(window.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches);
+
+const urlParams = new URLSearchParams(window.location.search);
+let currentMode =
+  urlParams.get("mode") === "mobile"
+    ? "mobile"
+    : urlParams.get("mode") === "pc"
+      ? "pc"
+      : isMobileDevice
+        ? "mobile"
+        : "pc";
+
+// DOM elements
+const catalogGrid = document.getElementById("catalogGrid");
+const searchInput = document.getElementById("searchInput");
+const filterPills = document.querySelectorAll(".filter-pill");
+const cacheStatusText = document.getElementById("cacheStatusText");
+const deviceModeBadge = document.getElementById("deviceModeBadge");
+const lanBanner = document.getElementById("lanBanner");
+const lanHttpsLink = document.getElementById("lanHttpsLink");
+
+const cs16Modal = document.getElementById("cs16Modal");
+const closeModalBtn = document.getElementById("closeModalBtn");
+const overlayCloseBtn = document.getElementById("overlayCloseBtn");
+const fullscreenBtn = document.getElementById("fullscreenBtn");
+const toggleToolsBtn = document.getElementById("toggleToolsBtn");
+const toolsSidebar = document.getElementById("toolsSidebar");
+const xashStatusBadge = document.getElementById("xashStatusBadge");
+
+const xashCanvasWrap = document.getElementById("xashCanvasWrap");
+const xashCanvas = document.getElementById("canvas");
+const mobileHudLayer = document.getElementById("mobileHudLayer");
+const hudQuickBar = document.getElementById("hudQuickBar");
+const numpadBar = document.getElementById("numpadBar");
+const hudEditorBar = document.getElementById("hudEditorBar");
+const mobileSettingsDrawer = document.getElementById("mobileSettingsDrawer");
+const rotateHint = document.getElementById("rotateHint");
+
+const toggleMobileHudBtn = document.getElementById("toggleMobileHudBtn");
+const editHudBtn = document.getElementById("editHudBtn");
+const toggleGyroPanelBtn = document.getElementById("toggleGyroPanelBtn");
+const gyroPanel = document.getElementById("gyroPanel");
+const gyroPowerBtn = document.getElementById("gyroPowerBtn");
+const gyroStatusBadge = document.getElementById("gyroStatusBadge");
+const gyroSensRange = document.getElementById("gyroSensRange");
+const gyroSensVal = document.getElementById("gyroSensVal");
+const gyroInvertY = document.getElementById("gyroInvertY");
+const gyroOnlyAds = document.getElementById("gyroOnlyAds");
+const gyroHttpsHint = document.getElementById("gyroHttpsHint");
+
+const quickSettingsBtn = document.getElementById("quickSettingsBtn");
+const quickGyroBtn = document.getElementById("quickGyroBtn");
+const quickEditHudBtn = document.getElementById("quickEditHudBtn");
+const quickNumPadBtn = document.getElementById("quickNumPadBtn");
+const closeNumpadBtn = document.getElementById("closeNumpadBtn");
+const quickFsBtn = document.getElementById("quickFsBtn");
+
+const closeMobileSettingsBtn = document.getElementById("closeMobileSettingsBtn");
+const drawerGyroStatus = document.getElementById("drawerGyroStatus");
+const drawerGyroPowerBtn = document.getElementById("drawerGyroPowerBtn");
+const drawerGyroInvertY = document.getElementById("drawerGyroInvertY");
+const drawerGyroOnlyAds = document.getElementById("drawerGyroOnlyAds");
+const drawerGyroSensRange = document.getElementById("drawerGyroSensRange");
+const drawerGyroSensVal = document.getElementById("drawerGyroSensVal");
+const drawerGyroHttpsHint = document.getElementById("drawerGyroHttpsHint");
+const drawerCacheTotal = document.getElementById("drawerCacheTotal");
+const drawerClearCacheBtn = document.getElementById("drawerClearCacheBtn");
+const drawerToggleHudBtn = document.getElementById("drawerToggleHudBtn");
+const drawerEditHudBtn = document.getElementById("drawerEditHudBtn");
+const drawerExitGameBtn = document.getElementById("drawerExitGameBtn");
+
+const cs16Overlay = document.getElementById("cs16Overlay");
+const overlayCacheBadge = document.getElementById("overlayCacheBadge");
+const overlayDesc = document.getElementById("overlayDesc");
+const modePcBtn = document.getElementById("modePcBtn");
+const modeMobileBtn = document.getElementById("modeMobileBtn");
+const playerNameInput = document.getElementById("playerNameInput");
+const startMapSelect = document.getElementById("startMapSelect");
+const qualitySelect = document.getElementById("qualitySelect");
+const botCountSelect = document.getElementById("botCountSelect");
+const downloadProgressWrap = document.getElementById("downloadProgressWrap");
+const downloadProgressBar = document.getElementById("downloadProgressBar");
+const downloadProgressText = document.getElementById("downloadProgressText");
+const launchStatusText = document.getElementById("launchStatusText");
+const playCsBtn = document.getElementById("playCsBtn");
+
+const storageQuotaText = document.getElementById("storageQuotaText");
+const cachedTotalText = document.getElementById("cachedTotalText");
+const cacheList = document.getElementById("cacheList");
+const localZipInput = document.getElementById("localZipInput");
+const uploadZipBtn = document.getElementById("uploadZipBtn");
+const clearCacheBtn = document.getElementById("clearCacheBtn");
+const quitXashBtn = document.getElementById("quitXashBtn");
+const xashConsoleLog = document.getElementById("xashConsoleLog");
+const xashCmdInput = document.getElementById("xashCmdInput");
+const xashSendCmdBtn = document.getElementById("xashSendCmdBtn");
+
+// Isolate UI overlay clicks & touches from Emscripten SDL2's handlers without blocking fast touch scrolling
+for (const overlayEl of [hudQuickBar, numpadBar, hudEditorBar, mobileSettingsDrawer, cs16Overlay]) {
+  for (const evt of ["mousedown", "mouseup"]) {
+    overlayEl.addEventListener(evt, (e) => e.stopPropagation());
+  }
+  for (const evt of ["touchstart", "touchmove", "touchend"]) {
+    overlayEl.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
+  }
+}
+
+// Isolate keyboard events in any form control or overlay from Xash3D's global window key listeners
+for (const evt of ["keydown", "keyup", "keypress"]) {
+  document.addEventListener(evt, (e) => {
+    const tag = e.target?.tagName;
+    const isFormEl =
+      tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || Boolean(e.target?.isContentEditable);
+    const modalClosed = cs16Modal.classList.contains("hidden");
+    const overlayVisible = !cs16Overlay.classList.contains("hidden");
+    const drawerVisible = !mobileSettingsDrawer.classList.contains("hidden");
+    if (isFormEl || modalClosed || overlayVisible || drawerVisible) {
+      e.stopPropagation();
+    }
+  });
+}
+
+function appendConsoleLog(text) {
+  xashConsoleLog.textContent += `${text}\n`;
+  xashConsoleLog.scrollTop = xashConsoleLog.scrollHeight;
+}
+
+window.addEventListener("error", (event) => {
+  const msg = `[JS Xato] ${event.message || event.error?.message || "Noma'lum xato"}`;
+  console.error(msg, event.error || event);
+  appendConsoleLog(msg);
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  const reason = event.reason?.message || String(event.reason || "Promise rad etildi");
+  const msg = `[JS Xato] ${reason}`;
+  console.error(msg, event.reason);
+  appendConsoleLog(msg);
+});
+
+function getActivePackConfig(mode = currentMode) {
+  return mode === "mobile" ? PACK_CONFIG.mobile : PACK_CONFIG.pc;
+}
+
+function getPrefsStorageKey(mode = currentMode) {
+  return `${PREFS_KEY}_${mode}`;
+}
+
+function savePrefs(mode = currentMode) {
+  try {
+    localStorage.setItem(
+      getPrefsStorageKey(mode),
+      JSON.stringify({
+        name: playerNameInput.value.trim() || "GameCloud",
+        map: startMapSelect.value,
+        quality: qualitySelect.value,
+        bots: botCountSelect.value
+      })
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+function setLaunchOverlayVisible(visible) {
+  cs16Overlay.classList.toggle("hidden", !visible);
+  xashCanvasWrap.classList.toggle("overlay-open", Boolean(visible));
+}
+
+function setLaunchControlsDisabled(disabled) {
+  playCsBtn.disabled = disabled;
+  modePcBtn.disabled = disabled;
+  modeMobileBtn.disabled = disabled;
+  playerNameInput.disabled = disabled;
+  startMapSelect.disabled = disabled;
+  qualitySelect.disabled = disabled;
+  botCountSelect.disabled = disabled;
+}
+
+function applyModeDefaults(mode, loadSavedForMode = true) {
+  currentMode = mode === "mobile" ? "mobile" : "pc";
+  const isMob = currentMode === "mobile";
+
+  cs16Modal.classList.toggle("mobile-mode", isMob);
+  overlayCloseBtn.classList.toggle("hidden", !isMob);
+  modePcBtn.classList.toggle("active", !isMob);
+  modeMobileBtn.classList.toggle("active", isMob);
+
+  const cores = navigator.hardwareConcurrency || 4;
+  const ram = navigator.deviceMemory || null;
+  deviceModeBadge.textContent = isMob
+    ? `📱 Telefon rejimi (${cores} yadro${ram ? ` • ${ram} GB RAM` : ""}) • WASM + Giroskop`
+    : "💻 PC va 📱 Telefon Chrome • WebAssembly + IndexedDB";
+
+  let restored = false;
+  if (loadSavedForMode) {
+    try {
+      const p = JSON.parse(localStorage.getItem(getPrefsStorageKey(currentMode)) || "null");
+      if (p) {
+        if (p.name) playerNameInput.value = p.name;
+        if (p.map) startMapSelect.value = p.map;
+        if (p.quality && QUALITY_RESOLUTIONS[p.quality]) qualitySelect.value = p.quality;
+        if (p.bots) botCountSelect.value = String(p.bots);
+        restored = true;
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  if (!restored) {
+    const isWeakHw = (ram && ram <= 4) || cores <= 4;
+    if (isMob) {
+      qualitySelect.value = ram && ram <= 2 ? "ultra" : isWeakHw ? "fast" : "balanced";
+      botCountSelect.value = isWeakHw ? "2" : "4";
+    } else {
+      qualitySelect.value = isWeakHw ? "fast" : "pc";
+      botCountSelect.value = isWeakHw ? "4" : "9";
+    }
+  }
+
+  refreshCacheUI().catch(() => {});
+  updateRotateHint();
+}
+
+function loadSavedPrefs() {
+  applyModeDefaults(currentMode, true);
+}
+
+function setNumpadVisible(visible) {
+  numpadBar.classList.toggle("hidden", !visible);
+  quickNumPadBtn.classList.toggle("active", Boolean(visible));
+}
+
+function updateRotateHint() {
+  if (currentMode !== "mobile" || !xashLauncher?.running) {
+    rotateHint.classList.add("hidden");
+    return;
+  }
+  const portrait = window.innerHeight > window.innerWidth;
+  rotateHint.classList.toggle("hidden", !portrait);
+}
+
+async function requestScreenWakeLock() {
+  if (currentMode !== "mobile" || !navigator.wakeLock?.request) return;
+  if (wakeLock && !wakeLock.released) return;
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => {
+      wakeLock = null;
+    });
+  } catch {
+    // Wake lock optional
+  }
+}
+
+function releaseScreenWakeLock() {
+  if (wakeLock && !wakeLock.released) {
+    wakeLock.release().catch(() => {});
+  }
+  wakeLock = null;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && currentMode === "mobile" && xashLauncher?.running) {
+    requestScreenWakeLock();
+  }
+});
+
+async function enterLandscapeFullscreen() {
+  try {
+    if (!document.fullscreenElement && xashCanvasWrap.requestFullscreen) {
+      await xashCanvasWrap.requestFullscreen();
+    }
+  } catch {
+    // Optional on iOS Safari
+  }
+  if (currentMode === "mobile") {
+    try {
+      if (screen.orientation?.lock) {
+        await screen.orientation.lock("landscape");
+      }
+    } catch {
+      // Optional
+    }
+    requestScreenWakeLock();
+  }
+}
+
+function renderCatalog() {
+  const filtered = GAMES.filter((game) => {
+    const matchesCategory =
+      activeFilter === "all" ||
+      (activeFilter === "ready" ? game.ready : game.category === activeFilter);
+    const q = searchTerm.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      game.title.toLowerCase().includes(q) ||
+      game.description.toLowerCase().includes(q);
+    return matchesCategory && matchesSearch;
+  });
+
+  if (filtered.length === 0) {
+    catalogGrid.innerHTML =
+      '<div class="card"><p>Mos keladigan o‘yin topilmadi.</p></div>';
+    return;
+  }
+
+  catalogGrid.innerHTML = filtered
+    .map(
+      (game) => `
+      <article class="game-card">
+        <div class="game-card-banner ${game.bannerClass}">
+          <span class="game-tag ${game.ready ? "" : "soon"}">${game.tagText}</span>
+          <h3>${game.title}</h3>
+        </div>
+        <div class="game-card-body">
+          <p>${game.description}</p>
+          <div class="game-chips">
+            ${game.chips.map((c) => `<span class="chip">${c}</span>`).join("")}
+          </div>
+          <div class="game-card-actions">
+            ${
+              game.ready
+                ? `<button class="btn btn-primary btn-sm" data-open-game="${game.id}" type="button">O‘ynash</button>`
+                : `<button class="btn btn-ghost btn-sm" disabled type="button">Tez kunda</button>`
+            }
+          </div>
+        </div>
+      </article>
+    `
+    )
+    .join("");
+}
+
+async function refreshCacheUI() {
+  const seq = ++cacheUiSeq;
+  const modeAtStart = currentMode;
+  const cfg = getActivePackConfig(modeAtStart);
+
+  // Read lightweight metadata only (0 bytes of binary ZIP blobs loaded into RAM!)
+  const [allMeta, quota] = await Promise.all([
+    storage.listPackMeta(null),
+    storage.getStorageQuota()
+  ]);
+
+  if (seq !== cacheUiSeq) return; // Discard stale response after rapid mode toggle
+
+  const metaById = new Map(allMeta.map((m) => [m.id, m]));
+  const activeReady = cfg.requiredPacks.every((req) => metaById.has(req.id));
+  const activeBytes = cfg.requiredPacks.reduce((sum, req) => sum + (metaById.get(req.id)?.size || 0), 0);
+  const totalBytes = allMeta.reduce((sum, p) => sum + (p.size || 0), 0);
+  const totalFormatted = formatBytes(totalBytes);
+  const activeFormatted = formatBytes(activeBytes);
+
+  cacheStatusText.textContent = `Kesh: ${totalFormatted}`;
+  cachedTotalText.textContent = totalFormatted;
+  drawerCacheTotal.textContent = activeFormatted;
+  storageQuotaText.textContent = quota.label;
+
+  const cores = navigator.hardwareConcurrency || 4;
+  const ram = navigator.deviceMemory || null;
+
+  if (activeReady) {
+    overlayCacheBadge.textContent = `${modeAtStart === "mobile" ? "📱 Mobil" : "💻 PC"} kesh tayyor • ${activeFormatted}`;
+    overlayDesc.textContent =
+      modeAtStart === "mobile"
+        ? `Qurilma (${cores} yadro${ram ? ` • ${ram} GB RAM` : ""}): o‘yin fayllari saqlangan, darhol ochiladi.`
+        : "O‘yin fayllari qurilmangizda tayyor. Qayta yuklamasdan darhol ishga tushadi.";
+    playCsBtn.textContent = "CS 1.6 ni boshlash";
+  } else {
+    overlayCacheBadge.textContent = `${modeAtStart === "mobile" ? "📱 Mobil paket" : "💻 PC paket"} • ${cfg.approxLabel}`;
+    overlayDesc.textContent =
+      modeAtStart === "mobile"
+        ? `Birinchi kirishda yengil mobil paket (${cfg.approxLabel}) telefoningiz keshiga saqlanadi — keyin tez ochiladi.`
+        : `Birinchi kirishda o‘yin ma’lumotlari (${cfg.approxLabel}) brauzer keshiga saqlanadi. Keyin darhol ochiladi.`;
+    playCsBtn.textContent = "Yuklab olish va O‘ynash";
+  }
+
+  cacheList.replaceChildren();
+  if (allMeta.length === 0) {
+    const emptyMsg = document.createElement("p");
+    emptyMsg.className = "small-muted";
+    emptyMsg.textContent = "Hali fayl keshlanmagan.";
+    cacheList.appendChild(emptyMsg);
+    return;
+  }
+
+  for (const p of allMeta) {
+    const row = document.createElement("div");
+    row.className = "cache-item";
+
+    const info = document.createElement("div");
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = p.name;
+    const sizeEl = document.createElement("div");
+    sizeEl.className = "small-muted";
+    sizeEl.textContent = `${formatBytes(p.size)} • ${p.gameId}`;
+    info.append(nameEl, sizeEl);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn btn-danger btn-sm";
+    delBtn.type = "button";
+    delBtn.dataset.deletePack = p.id;
+    delBtn.textContent = "O‘chirish";
+
+    row.append(info, delBtn);
+    cacheList.appendChild(row);
+  }
+}
+
+let launchStartMs = 0;
+
+function logStage(label) {
+  const elapsed = Math.round(performance.now() - launchStartMs);
+  const msg = `[GC +${elapsed}ms] ${label}`;
+  console.log(msg);
+  appendConsoleLog(msg);
+}
+
+function syncGyroUI({ active, text }) {
+  gyroStatusBadge.textContent = text;
+  drawerGyroStatus.textContent = text;
+  const btnText = active ? "Giroskopni o‘chirish" : "Giroskopni yoqish";
+  gyroPowerBtn.textContent = btnText;
+  drawerGyroPowerBtn.textContent = btnText;
+  quickGyroBtn.classList.toggle("active", active);
+}
+
+function syncGyroPrefsInputs(prefs) {
+  const sensStr = String(prefs.sensitivity);
+  gyroSensRange.value = sensStr;
+  gyroSensVal.textContent = Number(prefs.sensitivity).toFixed(1);
+  drawerGyroSensRange.value = sensStr;
+  drawerGyroSensVal.textContent = Number(prefs.sensitivity).toFixed(1);
+  gyroInvertY.checked = prefs.invertY;
+  drawerGyroInvertY.checked = prefs.invertY;
+  gyroOnlyAds.checked = prefs.onlyAds;
+  drawerGyroOnlyAds.checked = prefs.onlyAds;
+}
+
+function updateQuickBarVisibility() {
+  const editing = Boolean(mobileControls?.editMode);
+  const show = Boolean(xashLauncher?.running) && !editing && (currentMode === "mobile" || Boolean(mobileControls?.enabled));
+  hudQuickBar.classList.toggle("hidden", !show);
+}
+
+function ensureMobileControls() {
+  if (!mobileControls) {
+    mobileControls = new MobileControlsManager({
+      stageEl: xashCanvasWrap,
+      canvasEl: xashCanvas,
+      hudLayerEl: mobileHudLayer,
+      editorBarEl: hudEditorBar,
+      sendCommand: (cmd) => {
+        xashLauncher?.sendCommand(cmd);
+        if (cmd === "chooseteam" || cmd === "buy") {
+          setNumpadVisible(true);
+        }
+      },
+      sendLookDelta: (dx, dy) => xashLauncher?.sendLookDelta(dx, dy),
+      onLookEnd: () => xashLauncher?.endLookTouch(),
+      onGyroStatus: syncGyroUI,
+      onEditModeChange: () => updateQuickBarVisibility()
+    });
+    syncGyroPrefsInputs(mobileControls.gyroPrefs);
+  }
+  return mobileControls;
+}
+
+function setMobileHudEnabled(enabled) {
+  const hud = ensureMobileControls();
+  hud.setEnabled(enabled);
+  if (enabled) {
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    xashLauncher?.enableTouchLookMode();
+  } else {
+    xashLauncher?.disableTouchLookMode();
+    if (currentMode !== "mobile") {
+      setNumpadVisible(false);
+    }
+  }
+  const label = enabled ? "Tugmalar: Yoqiq" : "Tugmalar: O‘chiq";
+  toggleMobileHudBtn.textContent = label;
+  drawerToggleHudBtn.textContent = label;
+  updateQuickBarVisibility();
+}
+
+function ensureXashLauncher() {
+  if (!xashLauncher) {
+    xashLauncher = new XashLauncher({
+      canvas: xashCanvas,
+      onLog: appendConsoleLog,
+      // Only suppress Pointer Lock when mobile touch HUD is actually active (or during mobile mode)
+      isMobileHudActive: () => currentMode === "mobile" || Boolean(mobileControls?.enabled),
+      onStatus: (status) => {
+        xashStatusBadge.textContent = status;
+        launchStatusText.textContent = status;
+      },
+      onReady: () => {
+        logStage("onReady");
+        setLaunchOverlayVisible(false);
+        if (currentMode === "mobile") {
+          const startedInMenu = startMapSelect.value === "menu";
+          // In Main Menu (Asosiy menyu), keep touch HUD hidden so taps hit Multiplayer / Create game / Ok directly!
+          setMobileHudEnabled(!startedInMenu);
+          if (!startedInMenu) {
+            setNumpadVisible(true);
+          }
+          updateQuickBarVisibility();
+          updateRotateHint();
+        }
+      },
+      onMapLoaded: () => {
+        if (currentMode === "mobile") {
+          setMobileHudEnabled(true);
+          setNumpadVisible(true);
+          updateRotateHint();
+        }
+      },
+      onDisconnect: () => {
+        if (currentMode === "mobile") {
+          setMobileHudEnabled(false);
+          setNumpadVisible(false);
+        }
+      },
+      onExit: () => {
+        releaseScreenWakeLock();
+        setMobileHudEnabled(false);
+        setNumpadVisible(false);
+        mobileControls?.disableGyro();
+        updateQuickBarVisibility();
+        setLaunchOverlayVisible(true);
+        updateRotateHint();
+      }
+    });
+  }
+  return xashLauncher;
+}
+
+async function toggleGyro() {
+  const hud = ensureMobileControls();
+  if (hud.gyroActive) {
+    hud.disableGyro();
+    if (!hud.enabled && currentMode !== "mobile") {
+      xashLauncher?.disableTouchLookMode();
+    }
+  } else {
+    const ok = await hud.enableGyro();
+    if (ok) {
+      xashLauncher?.enableTouchLookMode();
+    } else if (!window.isSecureContext) {
+      const host = lanInfo?.ips?.[0] || window.location.hostname;
+      const port = lanInfo?.httpsPort || 8443;
+      const httpsUrl = `https://${host}:${port}/?play=cs16&mode=mobile`;
+      const html = `Giroskop uchun HTTPS manzildan kiring: <a href="${httpsUrl}">${httpsUrl}</a>`;
+      gyroHttpsHint.innerHTML = html;
+      gyroHttpsHint.classList.remove("hidden");
+      drawerGyroHttpsHint.innerHTML = html;
+      drawerGyroHttpsHint.classList.remove("hidden");
+    }
+  }
+}
+
+async function loadNetworkInfo() {
+  const host = window.location.hostname;
+  const isLocalHost =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+  if (!isLocalHost) return;
+  try {
+    const res = await fetch("./api/network");
+    if (!res.ok) return;
+    lanInfo = await res.json();
+    if (lanInfo.ips?.length) {
+      const url = lanInfo.httpsPort
+        ? `https://${lanInfo.ips[0]}:${lanInfo.httpsPort}/`
+        : `http://${lanInfo.ips[0]}:${lanInfo.httpPort}/`;
+      lanHttpsLink.href = url;
+      lanHttpsLink.textContent = `${url}${lanInfo.httpsPort ? " (PC + Telefon + Giroskop)" : ""}`;
+      lanBanner.classList.remove("hidden");
+    }
+  } catch {
+    // Ignore when static hosted without /api/network
+  }
+}
+
+const nextFrame = () => new Promise((r) => setTimeout(r, 25));
+
+function exitCleanlyToCatalog() {
+  releaseScreenWakeLock();
+  const u = new URL(window.location.href);
+  u.searchParams.delete("play");
+  window.location.replace(u.toString());
+}
+
+async function startRealCs16() {
+  if (isLaunching) return;
+
+  // Emscripten Xash3D cannot safely initialize twice on the same canvas; reload cleanly into ?play=cs16
+  if (hasBootedEngine) {
+    savePrefs();
+    const u = new URL(window.location.href);
+    u.searchParams.set("play", "cs16");
+    u.searchParams.set("mode", currentMode);
+    window.location.replace(u.toString());
+    return;
+  }
+
+  isLaunching = true;
+  setLaunchControlsDisabled(true);
+  launchStartMs = performance.now();
+
+  // Snapshot all user choices before any async work begins
+  const launchMode = currentMode;
+  const isMob = launchMode === "mobile";
+  const cfg = getActivePackConfig(launchMode);
+  const chosenMap = startMapSelect.value;
+  const chosenQuality = qualitySelect.value;
+  const chosenBots = Number(botCountSelect.value || (isMob ? 5 : 9));
+  const chosenName = playerNameInput.value;
+  savePrefs(launchMode);
+
+  const abortCtrl = new AbortController();
+  activeLaunchAbort = abortCtrl;
+
+  // Create & resume AudioContext synchronously inside user click/tap gesture so sound is unlocked!
+  let unlockedAudioCtx = null;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      unlockedAudioCtx = new AudioCtx();
+      if (unlockedAudioCtx.state === "suspended") {
+        unlockedAudioCtx.resume().catch(() => {});
+      }
+    }
+  } catch {
+    unlockedAudioCtx = null;
+  }
+
+  if (isMob) {
+    enterLandscapeFullscreen();
+  }
+
+  let succeeded = false;
+  try {
+    const allMetas = await storage.listPackMeta(null);
+    let evicted = false;
+    for (const m of allMetas) {
+      // Preserve user-uploaded custom zips; only evict outdated auto-downloaded packs
+      if (!m.isCustom && !VALID_AUTO_PACK_IDS.has(m.id)) {
+        await storage.deletePack(m.id);
+        evicted = true;
+      }
+    }
+    if (evicted) {
+      logStage("Eski kesh tozalandi");
+      await refreshCacheUI();
+    }
+
+    const existingIds = new Set(allMetas.map((m) => m.id));
+    const missingReqs = cfg.requiredPacks.filter((req) => !existingIds.has(req.id));
+    const freshDownloaded = new Map();
+
+    if (missingReqs.length > 0) {
+      downloadProgressWrap.classList.remove("hidden");
+      downloadProgressBar.style.width = "0%";
+      downloadProgressText.textContent = "0%";
+      launchStatusText.textContent = isMob
+        ? "Mobil paket telefoningizga yuklanmoqda..."
+        : "O‘yin fayllari yuklanmoqda...";
+      logStage(`download start (${missingReqs.map((r) => r.name).join(", ")})`);
+
+      const estTotal = missingReqs.reduce((s, r) => s + r.approxBytes, 0);
+      let completedBytes = 0;
+
+      for (const req of missingReqs) {
+        const saved = await storage.downloadChunkedPack({
+          id: req.id,
+          gameId: req.gameId,
+          name: req.name,
+          manifestUrl: req.manifestUrl,
+          signal: abortCtrl.signal,
+          onProgress: ({ loaded, total }) => {
+            const denom = Math.max(estTotal, completedBytes + (total || req.approxBytes));
+            const pct = Math.min(100, Math.round(((completedBytes + loaded) / denom) * 100));
+            downloadProgressBar.style.width = `${Math.max(2, pct)}%`;
+            downloadProgressText.textContent = `${pct}%`;
+          }
+        });
+        completedBytes += saved.size || req.approxBytes;
+        freshDownloaded.set(req.id, saved);
+      }
+
+      logStage("download end");
+      launchStatusText.textContent = "Qurilma xotirasiga saqlandi!";
+      await refreshCacheUI();
+    }
+
+    if (abortCtrl.signal.aborted) {
+      throw new DOMException("Bekor qilindi", "AbortError");
+    }
+
+    // Load binary packs in deterministic order: base pack -> PC extra pack -> custom uploads
+    let packs = [];
+    for (const req of cfg.requiredPacks) {
+      const rec = freshDownloaded.get(req.id) || (await storage.getPack(req.id));
+      if (!rec) throw new Error(`Kesh fayli topilmadi: ${req.name}`);
+      packs.push(rec);
+    }
+    freshDownloaded.clear();
+
+    const customMetas = allMetas.filter((m) => m.isCustom && (m.gameId === cfg.gameId || m.gameId === "cs16"));
+    for (const cm of customMetas) {
+      const rec = await storage.getPack(cm.id);
+      if (rec) packs.push(rec);
+    }
+
+    if (missingReqs.length === 0) {
+      logStage(`Keshdan topildi (${formatBytes(packs.reduce((s, p) => s + (p.size || 0), 0))})`);
+    }
+
+    downloadProgressWrap.classList.add("hidden");
+    launchStatusText.textContent = "Fayllar ochilmoqda (fon rejimida)...";
+    logStage("unzip start");
+    await nextFrame();
+
+    let unpacked;
+    try {
+      unpacked = await storage.unpackPacks(packs, abortCtrl.signal);
+    } catch (unpackErr) {
+      if (unpackErr?.name !== "AbortError") {
+        // Evict corrupted auto-cached packs so user can immediately retry cleanly
+        for (const req of cfg.requiredPacks) {
+          await storage.deletePack(req.id).catch(() => {});
+        }
+        await refreshCacheUI().catch(() => {});
+        throw new Error(`Kesh fayli shikastlangan, tozalandi — qayta bosing (${unpackErr?.message || unpackErr})`);
+      }
+      throw unpackErr;
+    }
+    packs = null;
+    logStage(`unzip end (${unpacked.files.size} files)`);
+
+    if (abortCtrl.signal.aborted) {
+      throw new DOMException("Bekor qilindi", "AbortError");
+    }
+
+    launchStatusText.textContent = isMob
+      ? "CS 1.6 telefon protsessorida ishga tushmoqda..."
+      : "WASM dvigatel ishga tushirilmoqda...";
+    logStage("engine init start");
+    await nextFrame();
+
+    const res =
+      QUALITY_RESOLUTIONS[chosenQuality] ||
+      (isMob ? QUALITY_RESOLUTIONS.balanced : QUALITY_RESOLUTIONS.pc);
+
+    const launcher = ensureXashLauncher();
+    hasBootedEngine = true;
+    await launcher.launch({
+      unpacked,
+      playerName: chosenName,
+      startMap: chosenMap,
+      botCount: chosenBots,
+      audioContext: unlockedAudioCtx,
+      renderWidth: res.w,
+      renderHeight: res.h,
+      quality: chosenQuality,
+      mobileMode: isMob
+    });
+    succeeded = true;
+  } catch (err) {
+    downloadProgressWrap.classList.add("hidden");
+    if (unlockedAudioCtx && unlockedAudioCtx.state !== "closed") {
+      unlockedAudioCtx.close().catch(() => {});
+    }
+    if (err?.name === "AbortError") {
+      launchStatusText.textContent = "Yuklash bekor qilindi.";
+      logStage("launch aborted");
+    } else {
+      launchStatusText.textContent = `Xatolik: ${err?.message || err}`;
+      appendConsoleLog(`[Xato] ${err?.message || err}`);
+    }
+  } finally {
+    if (activeLaunchAbort === abortCtrl) {
+      activeLaunchAbort = null;
+    }
+    isLaunching = false;
+    if (!succeeded) {
+      setLaunchControlsDisabled(false);
+    } else {
+      playCsBtn.disabled = false;
+    }
+  }
+}
+
+function openCs16Modal() {
+  cs16Modal.classList.remove("hidden");
+  if (!xashLauncher?.running) {
+    setLaunchOverlayVisible(true);
+    if (!isLaunching) {
+      launchStatusText.textContent = "";
+    }
+  }
+  refreshCacheUI().catch(() => {});
+}
+
+function closeCs16Modal() {
+  // Abort any in-flight download/unzip cleanly
+  if (activeLaunchAbort) {
+    activeLaunchAbort.abort();
+    activeLaunchAbort = null;
+  }
+  mobileSettingsDrawer.classList.add("hidden");
+  setNumpadVisible(false);
+  cs16Modal.classList.add("hidden");
+  mobileControls?.disableGyro();
+  mobileControls?.setEditMode(false);
+  releaseScreenWakeLock();
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+  if (hasBootedEngine) {
+    xashLauncher?.quit();
+    exitCleanlyToCatalog();
+  }
+}
+
+// Events
+searchInput.addEventListener("input", (e) => {
+  searchTerm = e.target.value;
+  renderCatalog();
+});
+
+filterPills.forEach((pill) => {
+  pill.addEventListener("click", () => {
+    filterPills.forEach((p) => p.classList.remove("active"));
+    pill.classList.add("active");
+    activeFilter = pill.dataset.category || "all";
+    renderCatalog();
+  });
+});
+
+catalogGrid.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-open-game]");
+  if (btn?.dataset.openGame === "cs16") {
+    openCs16Modal();
+  }
+});
+
+document.getElementById("navPlayCsBtn").addEventListener("click", openCs16Modal);
+document.getElementById("heroPlayBtn").addEventListener("click", openCs16Modal);
+closeModalBtn.addEventListener("click", closeCs16Modal);
+overlayCloseBtn.addEventListener("click", closeCs16Modal);
+drawerExitGameBtn.addEventListener("click", closeCs16Modal);
+playCsBtn.addEventListener("click", startRealCs16);
+
+modePcBtn.addEventListener("click", () => {
+  if (isLaunching || currentMode === "pc") return;
+  savePrefs(currentMode);
+  applyModeDefaults("pc", true);
+});
+
+modeMobileBtn.addEventListener("click", () => {
+  if (isLaunching || currentMode === "mobile") return;
+  savePrefs(currentMode);
+  applyModeDefaults("mobile", true);
+});
+
+toggleToolsBtn.addEventListener("click", () => {
+  toolsSidebar.classList.toggle("hidden");
+});
+
+function toggleStageFullscreen() {
+  if (!document.fullscreenElement) {
+    enterLandscapeFullscreen();
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+fullscreenBtn.addEventListener("click", toggleStageFullscreen);
+quickFsBtn.addEventListener("click", toggleStageFullscreen);
+
+function handleToggleMobileHud() {
+  if (!xashLauncher?.running && !cs16Overlay.classList.contains("hidden")) return;
+  const hud = ensureMobileControls();
+  setMobileHudEnabled(!hud.enabled);
+}
+
+toggleMobileHudBtn.addEventListener("click", handleToggleMobileHud);
+drawerToggleHudBtn.addEventListener("click", () => {
+  handleToggleMobileHud();
+  mobileSettingsDrawer.classList.add("hidden");
+});
+
+editHudBtn.addEventListener("click", () => {
+  if (!cs16Overlay.classList.contains("hidden")) return;
+  const hud = ensureMobileControls();
+  if (!hud.enabled) setMobileHudEnabled(true);
+  hud.setEditMode(!hud.editMode);
+});
+
+quickEditHudBtn.addEventListener("click", () => {
+  const hud = ensureMobileControls();
+  if (!hud.enabled) setMobileHudEnabled(true);
+  hud.setEditMode(!hud.editMode);
+});
+
+drawerEditHudBtn.addEventListener("click", () => {
+  mobileSettingsDrawer.classList.add("hidden");
+  const hud = ensureMobileControls();
+  if (!hud.enabled) setMobileHudEnabled(true);
+  hud.setEditMode(true);
+});
+
+quickSettingsBtn.addEventListener("click", () => {
+  ensureMobileControls();
+  mobileSettingsDrawer.classList.remove("hidden");
+});
+
+closeMobileSettingsBtn.addEventListener("click", () => {
+  mobileSettingsDrawer.classList.add("hidden");
+});
+
+quickNumPadBtn.addEventListener("click", () => {
+  setNumpadVisible(numpadBar.classList.contains("hidden"));
+});
+
+closeNumpadBtn.addEventListener("click", () => {
+  setNumpadVisible(false);
+});
+
+numpadBar.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-slot]");
+  if (!btn) return;
+  xashLauncher?.sendCommand(`slot${btn.dataset.slot}`);
+});
+
+mobileSettingsDrawer.addEventListener("click", (e) => {
+  const perfBtn = e.target.closest("[data-perf]");
+  if (perfBtn) {
+    const preset = perfBtn.dataset.perf;
+    qualitySelect.value = preset;
+    savePrefs(currentMode);
+    xashLauncher?.applyLivePerformancePreset(preset);
+    mobileSettingsDrawer.classList.add("hidden");
+    return;
+  }
+  const cmdBtn = e.target.closest("[data-cmd]");
+  if (!cmdBtn) return;
+  const cmd = cmdBtn.dataset.cmd;
+  if (cmd.startsWith("map ")) {
+    xashLauncher?.sendCommand("maxplayers 16");
+  }
+  xashLauncher?.sendCommand(cmd);
+  mobileSettingsDrawer.classList.add("hidden");
+  if (cmd === "chooseteam" || cmd === "buy" || cmd.startsWith("map ")) {
+    setNumpadVisible(true);
+  }
+});
+
+toggleGyroPanelBtn.addEventListener("click", () => {
+  ensureMobileControls();
+  gyroPanel.classList.toggle("hidden");
+});
+
+gyroPowerBtn.addEventListener("click", toggleGyro);
+drawerGyroPowerBtn.addEventListener("click", toggleGyro);
+quickGyroBtn.addEventListener("click", toggleGyro);
+
+function onSensChange(val) {
+  const num = Number(val);
+  ensureMobileControls().setGyroPrefs({ sensitivity: num });
+  syncGyroPrefsInputs(mobileControls.gyroPrefs);
+}
+
+gyroSensRange.addEventListener("input", () => onSensChange(gyroSensRange.value));
+drawerGyroSensRange.addEventListener("input", () => onSensChange(drawerGyroSensRange.value));
+
+function onInvertYChange(checked) {
+  ensureMobileControls().setGyroPrefs({ invertY: checked });
+  syncGyroPrefsInputs(mobileControls.gyroPrefs);
+}
+
+gyroInvertY.addEventListener("change", () => onInvertYChange(gyroInvertY.checked));
+drawerGyroInvertY.addEventListener("change", () => onInvertYChange(drawerGyroInvertY.checked));
+
+function onOnlyAdsChange(checked) {
+  ensureMobileControls().setGyroPrefs({ onlyAds: checked });
+  syncGyroPrefsInputs(mobileControls.gyroPrefs);
+}
+
+gyroOnlyAds.addEventListener("change", () => onOnlyAdsChange(gyroOnlyAds.checked));
+drawerGyroOnlyAds.addEventListener("change", () => onOnlyAdsChange(drawerGyroOnlyAds.checked));
+
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.code === "KeyF" && xashLauncher?.running) {
+    event.preventDefault();
+    toggleStageFullscreen();
+  }
+});
+
+uploadZipBtn.addEventListener("click", async () => {
+  const file = localZipInput.files?.[0];
+  if (!file) return;
+  uploadZipBtn.disabled = true;
+  try {
+    await storage.saveLocalFile(file, getActivePackConfig().gameId);
+    localZipInput.value = "";
+    await refreshCacheUI();
+    appendConsoleLog(`[GameCloud] Qo‘shimcha arxiv saqlandi: ${file.name}`);
+  } catch (err) {
+    appendConsoleLog(`[Xato] ${err?.message || err}`);
+    launchStatusText.textContent = `Xatolik: ${err?.message || err}`;
+  } finally {
+    uploadZipBtn.disabled = false;
+  }
+});
+
+clearCacheBtn.addEventListener("click", async () => {
+  await storage.clearPacks(null);
+  await refreshCacheUI();
+});
+
+drawerClearCacheBtn.addEventListener("click", async () => {
+  await storage.clearPacks(null);
+  await refreshCacheUI();
+});
+
+cacheList.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-delete-pack]");
+  if (!btn) return;
+  await storage.deletePack(btn.dataset.deletePack);
+  await refreshCacheUI();
+});
+
+quitXashBtn.addEventListener("click", () => {
+  xashLauncher?.quit();
+  if (hasBootedEngine) {
+    const u = new URL(window.location.href);
+    u.searchParams.set("play", "cs16");
+    u.searchParams.set("mode", currentMode);
+    window.location.replace(u.toString());
+  } else {
+    setLaunchOverlayVisible(true);
+  }
+});
+
+function submitConsoleCmd() {
+  const raw = xashCmdInput.value.trim();
+  xashCmdInput.value = "";
+  if (!raw) return;
+  if (/^quit\b/i.test(raw)) {
+    quitXashBtn.click();
+    return;
+  }
+  xashLauncher?.sendCommand(raw);
+}
+
+xashSendCmdBtn.addEventListener("click", submitConsoleCmd);
+xashCmdInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    submitConsoleCmd();
+  }
+});
+
+window.addEventListener("resize", updateRotateHint);
+
+renderCatalog();
+loadSavedPrefs();
+loadNetworkInfo();
+appendConsoleLog("GameCloud tayyor.");
+
+if (urlParams.get("play") === "cs16") {
+  openCs16Modal();
+}

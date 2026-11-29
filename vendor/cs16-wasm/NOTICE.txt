@@ -1,0 +1,1 @@
+Counter-Strike 1.6 WebAssembly binaries (xash.wasm, filesystem_stdio.wasm, libref_gles3compat.wasm, menu_emscripten_wasm32.wasm, client_emscripten_wasm32.wasm, cs_emscripten_wasm32.so, xash-cs.js) extracted from the open-source lrusso/CounterStrike project (based on FWGS/xash3d-fwgs, Velaron/cs16-client, and modesage/cs1.6-browser).

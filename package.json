@@ -1,0 +1,19 @@
+{
+  "name": "gamecloud",
+  "version": "1.0.0",
+  "description": "Yangi GameCloud veb-sayt loyihasi.",
+  "main": "app.js",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "xash-cs-demo": "^1.0.0",
+    "xash3d-fwgs": "^1.2.2"
+  }
+}

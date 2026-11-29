@@ -1,0 +1,30 @@
+{
+  "name": "GameCloud — CS 1.6",
+  "short_name": "GameCloud CS",
+  "description": "Counter-Strike 1.6 to‘g‘ridan-to‘g‘ri brauzerda — PC va Telefon Chrome uchun (WebAssembly + Giroskop)",
+  "start_url": "./?play=cs16",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#080c16",
+  "theme_color": "#080c16",
+  "icons": [
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

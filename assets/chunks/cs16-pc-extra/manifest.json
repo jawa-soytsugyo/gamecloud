@@ -1,0 +1,14 @@
+{
+    "parts":  [
+                  {
+                      "file":  "part-00.bin",
+                      "size":  23068672
+                  },
+                  {
+                      "file":  "part-01.bin",
+                      "size":  9934627
+                  }
+              ],
+    "version":  "extra-v1",
+    "totalSize":  33003299
+}

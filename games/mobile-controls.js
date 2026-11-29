@@ -1,0 +1,771 @@
+const LAYOUT_STORAGE_KEY = "gamecloud_hud_layout_v1";
+const GYRO_STORAGE_KEY = "gamecloud_gyro_prefs_v1";
+
+/**
+ * Default button definitions (positions in % of stage width/height).
+ */
+export const DEFAULT_CONTROLS = [
+  { id: "joystick", label: "Harakat", type: "joystick", x: 14, y: 74, size: 124, opacity: 0.78, visible: true },
+  { id: "fire", label: "OTISH", type: "hold", cmdDown: "+attack", cmdUp: "-attack", aimDrag: true, style: "fire", x: 88, y: 72, size: 78, opacity: 0.88, visible: true },
+  { id: "fireLeft", label: "OTISH", type: "hold", cmdDown: "+attack", cmdUp: "-attack", style: "fire", x: 11, y: 34, size: 64, opacity: 0.82, visible: false },
+  { id: "scope", label: "ZOOM", type: "hold", cmdDown: "+attack2", cmdUp: "-attack2", x: 89, y: 48, size: 58, opacity: 0.8, visible: true },
+  { id: "jump", label: "SAKRASH", type: "hold", cmdDown: "+jump", cmdUp: "-jump", x: 76, y: 80, size: 58, opacity: 0.8, visible: true },
+  { id: "crouch", label: "O‘TIR", type: "toggle", cmdDown: "+duck", cmdUp: "-duck", x: 66, y: 82, size: 54, opacity: 0.78, visible: true },
+  { id: "reload", label: "R", type: "tap", cmdDown: "+reload", cmdUp: "-reload", x: 78, y: 58, size: 52, opacity: 0.8, visible: true },
+  { id: "buy", label: "DO‘KON", type: "cmd", cmd: "buy", x: 92, y: 18, size: 56, opacity: 0.82, visible: true },
+  { id: "lastinv", label: "Q", type: "cmd", cmd: "lastinv", x: 69, y: 62, size: 48, opacity: 0.76, visible: true },
+  { id: "slot1", label: "1", type: "cmd", cmd: "slot1", x: 40, y: 88, size: 46, opacity: 0.78, visible: true },
+  { id: "slot2", label: "2", type: "cmd", cmd: "slot2", x: 47, y: 88, size: 46, opacity: 0.78, visible: true },
+  { id: "slot3", label: "3", type: "cmd", cmd: "slot3", x: 54, y: 88, size: 46, opacity: 0.78, visible: true },
+  { id: "use", label: "E", type: "hold", cmdDown: "+use", cmdUp: "-use", x: 81, y: 36, size: 50, opacity: 0.78, visible: true },
+  { id: "drop", label: "G", type: "cmd", cmd: "drop", x: 73, y: 36, size: 46, opacity: 0.74, visible: true },
+  { id: "team", label: "JAMOA", type: "cmd", cmd: "chooseteam", x: 9, y: 40, size: 50, opacity: 0.78, visible: true }
+];
+
+const CLAW_PRESET_OVERRIDES = {
+  fireLeft: { x: 11, y: 26, size: 68, visible: true },
+  scope: { x: 89, y: 26, size: 64, visible: true },
+  jump: { x: 89, y: 50, size: 60, visible: true },
+  crouch: { x: 89, y: 74, size: 58, visible: true },
+  fire: { x: 78, y: 74, size: 70, visible: true },
+  reload: { x: 77, y: 50, size: 52, visible: true }
+};
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function cloneDefaults() {
+  return DEFAULT_CONTROLS.map((c) => ({ ...c }));
+}
+
+function safeSetPointerCapture(el, pointerId) {
+  try {
+    el.setPointerCapture?.(pointerId);
+  } catch {
+    // Synthetic or inactive pointerId
+  }
+}
+
+/**
+ * Provides customizable drag-and-drop mobile HUD controls, multi-touch aim,
+ * and DeviceMotion/DeviceOrientation gyroscope aiming for Xash3D CS 1.6.
+ */
+export class MobileControlsManager {
+  constructor(opts) {
+    this.stageEl = opts.stageEl;
+    this.canvasEl = opts.canvasEl;
+    this.hudLayerEl = opts.hudLayerEl;
+    this.editorBarEl = opts.editorBarEl;
+    this.sendCommand = opts.sendCommand;
+    this.sendLookDelta = opts.sendLookDelta;
+    this.onLookEnd = opts.onLookEnd || (() => {});
+    this.onGyroStatus = opts.onGyroStatus || (() => {});
+    this.onEditModeChange = opts.onEditModeChange || (() => {});
+
+    this.enabled = false;
+    this.editMode = false;
+    this.selectedId = "fire";
+    this.controls = this.loadLayout();
+    this.gyroPrefs = this.loadGyroPrefs();
+
+    this.gyroActive = false;
+    this._gyroEnabling = false;
+    this.lastOrientation = null;
+    this.lastMotionTime = 0;
+    this.gyroAccX = 0;
+    this.gyroAccY = 0;
+
+    // Multi-touch refcounted held states (prevents stuck fire/scope/jump and 4-finger claw conflicts)
+    this.activeAdsControls = new Set();
+    this.heldCmdSources = new Map(); // cmdUp -> Set<ctrlId>
+
+    this.crouchActive = false;
+    this.moveState = { forward: false, back: false, left: false, right: false };
+    this.activeLookPointerId = null;
+    this.lastLookPos = { x: 0, y: 0 };
+    this.touchAccX = 0;
+    this.touchAccY = 0;
+
+    this.elementMap = new Map();
+    this.bindEditorToolbar();
+    this.bindLookSurface();
+    this.renderButtons();
+  }
+
+  loadLayout() {
+    try {
+      const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+      if (!raw) return cloneDefaults();
+      const saved = JSON.parse(raw);
+      if (!Array.isArray(saved)) return cloneDefaults();
+      const byId = new Map(saved.map((item) => [item.id, item]));
+      return DEFAULT_CONTROLS.map((def) => {
+        const s = byId.get(def.id);
+        if (!s) return { ...def };
+        return {
+          ...def,
+          x: typeof s.x === "number" ? clamp(s.x, 3, 97) : def.x,
+          y: typeof s.y === "number" ? clamp(s.y, 5, 95) : def.y,
+          size: typeof s.size === "number" ? clamp(s.size, 40, 170) : def.size,
+          opacity: typeof s.opacity === "number" ? clamp(s.opacity, 0.2, 1) : def.opacity,
+          visible: typeof s.visible === "boolean" ? s.visible : def.visible
+        };
+      });
+    } catch {
+      return cloneDefaults();
+    }
+  }
+
+  saveLayout() {
+    const compact = this.controls.map(({ id, x, y, size, opacity, visible }) => ({
+      id,
+      x: Math.round(x * 10) / 10,
+      y: Math.round(y * 10) / 10,
+      size: Math.round(size),
+      opacity: Math.round(opacity * 100) / 100,
+      visible
+    }));
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  loadGyroPrefs() {
+    try {
+      const raw = localStorage.getItem(GYRO_STORAGE_KEY);
+      if (!raw) return { sensitivity: 2.2, invertY: false, onlyAds: false };
+      const parsed = JSON.parse(raw);
+      return {
+        sensitivity: typeof parsed.sensitivity === "number" ? clamp(parsed.sensitivity, 0.5, 6) : 2.2,
+        invertY: Boolean(parsed.invertY),
+        onlyAds: Boolean(parsed.onlyAds)
+      };
+    } catch {
+      return { sensitivity: 2.2, invertY: false, onlyAds: false };
+    }
+  }
+
+  saveGyroPrefs() {
+    try {
+      localStorage.setItem(GYRO_STORAGE_KEY, JSON.stringify(this.gyroPrefs));
+    } catch {
+      // Ignore
+    }
+  }
+
+  setEnabled(enabled) {
+    this.enabled = Boolean(enabled);
+    this.hudLayerEl.classList.toggle("hidden", !this.enabled);
+    if (!this.enabled) {
+      if (this.editMode) this.setEditMode(false);
+      this.releaseAllInputs();
+    }
+  }
+
+  setEditMode(active) {
+    this.editMode = Boolean(active);
+    if (this.editMode && !this.enabled) {
+      this.setEnabled(true);
+    }
+    this.hudLayerEl.classList.toggle("edit-mode", this.editMode);
+    this.editorBarEl.classList.toggle("hidden", !this.editMode);
+    if (this.editMode) {
+      this.releaseAllInputs();
+    }
+    this.renderButtons();
+    this.syncEditorFields();
+    this.onEditModeChange(this.editMode);
+  }
+
+  applyPreset(presetName) {
+    this.controls = cloneDefaults();
+    if (presetName === "claw") {
+      for (const ctrl of this.controls) {
+        const over = CLAW_PRESET_OVERRIDES[ctrl.id];
+        if (over) Object.assign(ctrl, over);
+      }
+    }
+    this.saveLayout();
+    this.renderButtons();
+    this.syncEditorFields();
+  }
+
+  _pressHoldControl(ctrl) {
+    if (ctrl.id === "fire" || ctrl.id === "fireLeft" || ctrl.id === "scope") {
+      this.activeAdsControls.add(ctrl.id);
+    }
+    let set = this.heldCmdSources.get(ctrl.cmdUp);
+    if (!set) {
+      set = new Set();
+      this.heldCmdSources.set(ctrl.cmdUp, set);
+    }
+    const wasEmpty = set.size === 0;
+    set.add(ctrl.id);
+    if (wasEmpty) {
+      this.sendCommand(ctrl.cmdDown);
+    }
+  }
+
+  _releaseHoldControl(ctrl) {
+    this.activeAdsControls.delete(ctrl.id);
+    const set = this.heldCmdSources.get(ctrl.cmdUp);
+    if (!set) return;
+    set.delete(ctrl.id);
+    if (set.size === 0) {
+      this.heldCmdSources.delete(ctrl.cmdUp);
+      this.sendCommand(ctrl.cmdUp);
+    }
+  }
+
+  releaseAllInputs() {
+    this.updateMoveAxes(0, 0);
+    if (this.crouchActive) {
+      this.crouchActive = false;
+      this.sendCommand("-duck");
+    }
+    for (const cmdUp of this.heldCmdSources.keys()) {
+      this.sendCommand(cmdUp);
+    }
+    this.heldCmdSources.clear();
+    this.activeAdsControls.clear();
+    if (this.activeLookPointerId !== null) {
+      this.activeLookPointerId = null;
+      this.onLookEnd();
+    }
+  }
+
+  getSelectedControl() {
+    return this.controls.find((c) => c.id === this.selectedId) || this.controls[0];
+  }
+
+  renderButtons() {
+    this.hudLayerEl.innerHTML = "";
+    this.elementMap.clear();
+
+    // Background transparent touch-look capture zone
+    const lookZone = document.createElement("div");
+    lookZone.className = "hud-look-zone";
+    lookZone.dataset.role = "look-zone";
+    this.hudLayerEl.appendChild(lookZone);
+
+    for (const ctrl of this.controls) {
+      if (!ctrl.visible && !this.editMode) continue;
+
+      const el = document.createElement("div");
+      el.className = `hud-ctrl ${ctrl.type === "joystick" ? "hud-joystick" : "hud-btn"}`;
+      if (ctrl.style === "fire") el.classList.add("hud-fire");
+      if (!ctrl.visible) el.classList.add("hud-hidden-item");
+      if (this.editMode && ctrl.id === this.selectedId) el.classList.add("hud-selected");
+
+      el.dataset.ctrlId = ctrl.id;
+      el.style.left = `${ctrl.x}%`;
+      el.style.top = `${ctrl.y}%`;
+      el.style.width = `${ctrl.size}px`;
+      el.style.height = `${ctrl.size}px`;
+      el.style.opacity = String(ctrl.visible ? ctrl.opacity : 0.28);
+
+      if (ctrl.type === "joystick") {
+        const knob = document.createElement("div");
+        knob.className = "hud-joy-knob";
+        el.appendChild(knob);
+        this.bindJoystick(el, knob, ctrl);
+      } else {
+        el.textContent = ctrl.label;
+        this.bindActionButton(el, ctrl);
+      }
+
+      if (this.editMode) {
+        this.bindDragInEditMode(el, ctrl);
+      }
+
+      this.hudLayerEl.appendChild(el);
+      this.elementMap.set(ctrl.id, el);
+    }
+  }
+
+  bindDragInEditMode(el, ctrl) {
+    let dragging = false;
+    let dragPointerId = null;
+
+    el.addEventListener("pointerdown", (e) => {
+      if (!this.editMode || dragging) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.selectedId = ctrl.id;
+      this.elementMap.forEach((node, id) => {
+        node.classList.toggle("hud-selected", id === ctrl.id);
+      });
+      this.syncEditorFields();
+
+      dragging = true;
+      dragPointerId = e.pointerId;
+      safeSetPointerCapture(el, e.pointerId);
+    });
+
+    el.addEventListener("pointermove", (e) => {
+      if (!dragging || e.pointerId !== dragPointerId || !this.editMode) return;
+      e.preventDefault();
+      const rect = this.hudLayerEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      ctrl.x = clamp(((e.clientX - rect.left) / rect.width) * 100, 3, 97);
+      ctrl.y = clamp(((e.clientY - rect.top) / rect.height) * 100, 5, 95);
+      el.style.left = `${ctrl.x}%`;
+      el.style.top = `${ctrl.y}%`;
+    });
+
+    const stopDrag = (e) => {
+      if (!dragging || e.pointerId !== dragPointerId) return;
+      dragging = false;
+      dragPointerId = null;
+      this.saveLayout();
+    };
+
+    el.addEventListener("pointerup", stopDrag);
+    el.addEventListener("pointercancel", stopDrag);
+  }
+
+  bindJoystick(el, knob) {
+    let activePid = null;
+
+    const updateStick = (clientX, clientY) => {
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = rect.width * 0.36;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.updateMoveAxes(dx / maxR, dy / maxR);
+    };
+
+    el.addEventListener("pointerdown", (e) => {
+      if (this.editMode || activePid !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activePid = e.pointerId;
+      safeSetPointerCapture(el, e.pointerId);
+      el.classList.add("hud-active");
+      updateStick(e.clientX, e.clientY);
+    });
+
+    el.addEventListener("pointermove", (e) => {
+      if (this.editMode || e.pointerId !== activePid) return;
+      e.preventDefault();
+      updateStick(e.clientX, e.clientY);
+    });
+
+    const resetStick = (e) => {
+      if (e.pointerId !== activePid) return;
+      activePid = null;
+      el.classList.remove("hud-active");
+      knob.style.transform = "translate(0px, 0px)";
+      this.updateMoveAxes(0, 0);
+    };
+
+    el.addEventListener("pointerup", resetStick);
+    el.addEventListener("pointercancel", resetStick);
+  }
+
+  updateMoveAxes(nx, ny) {
+    const dead = 0.24;
+    const next = {
+      forward: ny < -dead,
+      back: ny > dead,
+      left: nx < -dead,
+      right: nx > dead
+    };
+
+    if (next.forward !== this.moveState.forward) {
+      this.sendCommand(next.forward ? "+forward" : "-forward");
+    }
+    if (next.back !== this.moveState.back) {
+      this.sendCommand(next.back ? "+back" : "-back");
+    }
+    if (next.left !== this.moveState.left) {
+      this.sendCommand(next.left ? "+moveleft" : "-moveleft");
+    }
+    if (next.right !== this.moveState.right) {
+      this.sendCommand(next.right ? "+moveright" : "-moveright");
+    }
+    this.moveState = next;
+  }
+
+  bindActionButton(el, ctrl) {
+    let activePid = null;
+    let lastX = 0;
+    let lastY = 0;
+
+    el.addEventListener("pointerdown", (e) => {
+      if (this.editMode || activePid !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activePid = e.pointerId;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      safeSetPointerCapture(el, e.pointerId);
+      el.classList.add("hud-active");
+
+      if (ctrl.type === "cmd") {
+        this.sendCommand(ctrl.cmd);
+      } else if (ctrl.type === "tap") {
+        this.sendCommand(ctrl.cmdDown);
+        setTimeout(() => this.sendCommand(ctrl.cmdUp), 110);
+      } else if (ctrl.type === "toggle") {
+        this.crouchActive = !this.crouchActive;
+        el.classList.toggle("hud-toggled", this.crouchActive);
+        this.sendCommand(this.crouchActive ? ctrl.cmdDown : ctrl.cmdUp);
+      } else if (ctrl.type === "hold") {
+        this._pressHoldControl(ctrl);
+      }
+    });
+
+    el.addEventListener("pointermove", (e) => {
+      if (this.editMode || e.pointerId !== activePid || !ctrl.aimDrag) return;
+      e.preventDefault();
+      const dx = (e.clientX - lastX) * 1.45;
+      const dy = (e.clientY - lastY) * 1.45;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      this.pushTouchAimDelta(dx, dy);
+    });
+
+    const release = (e) => {
+      if (e.pointerId !== activePid) return;
+      activePid = null;
+      el.classList.remove("hud-active");
+      if (ctrl.type === "hold") {
+        this._releaseHoldControl(ctrl);
+      }
+      if (ctrl.aimDrag) {
+        this.onLookEnd();
+      }
+    };
+
+    el.addEventListener("pointerup", release);
+    el.addEventListener("pointercancel", release);
+  }
+
+  bindLookSurface() {
+    this.hudLayerEl.addEventListener("pointerdown", (e) => {
+      if (this.editMode || this.activeLookPointerId !== null) return;
+      if (e.target.dataset.role !== "look-zone") return;
+      e.preventDefault();
+      this.activeLookPointerId = e.pointerId;
+      this.lastLookPos = { x: e.clientX, y: e.clientY };
+      safeSetPointerCapture(e.target, e.pointerId);
+    });
+
+    this.hudLayerEl.addEventListener("pointermove", (e) => {
+      if (this.editMode || e.pointerId !== this.activeLookPointerId) return;
+      e.preventDefault();
+      const dx = (e.clientX - this.lastLookPos.x) * 1.65;
+      const dy = (e.clientY - this.lastLookPos.y) * 1.65;
+      this.lastLookPos = { x: e.clientX, y: e.clientY };
+      this.pushTouchAimDelta(dx, dy);
+    });
+
+    const endLook = (e) => {
+      if (e.pointerId === this.activeLookPointerId) {
+        this.activeLookPointerId = null;
+        this.onLookEnd();
+      }
+    };
+    this.hudLayerEl.addEventListener("pointerup", endLook);
+    this.hudLayerEl.addEventListener("pointercancel", endLook);
+  }
+
+  pushTouchAimDelta(dx, dy) {
+    this.touchAccX += dx;
+    this.touchAccY += dy;
+    const ix = Math.trunc(this.touchAccX);
+    const iy = Math.trunc(this.touchAccY);
+    if (ix !== 0 || iy !== 0) {
+      this.touchAccX -= ix;
+      this.touchAccY -= iy;
+      this.sendLookDelta(ix, iy);
+    }
+  }
+
+  bindEditorToolbar() {
+    const sizeRange = this.editorBarEl.querySelector("#hudSizeRange");
+    const opacityRange = this.editorBarEl.querySelector("#hudOpacityRange");
+    const toggleVisBtn = this.editorBarEl.querySelector("#hudToggleVisBtn");
+    const preset2Btn = this.editorBarEl.querySelector("#hudPreset2Btn");
+    const preset4Btn = this.editorBarEl.querySelector("#hudPreset4Btn");
+    const resetBtn = this.editorBarEl.querySelector("#hudResetBtn");
+    const doneBtn = this.editorBarEl.querySelector("#hudDoneBtn");
+
+    sizeRange?.addEventListener("input", () => {
+      const ctrl = this.getSelectedControl();
+      if (!ctrl) return;
+      ctrl.size = Number(sizeRange.value);
+      const node = this.elementMap.get(ctrl.id);
+      if (node) {
+        node.style.width = `${ctrl.size}px`;
+        node.style.height = `${ctrl.size}px`;
+      }
+      this.saveLayout();
+    });
+
+    opacityRange?.addEventListener("input", () => {
+      const ctrl = this.getSelectedControl();
+      if (!ctrl) return;
+      ctrl.opacity = Number(opacityRange.value) / 100;
+      const node = this.elementMap.get(ctrl.id);
+      if (node && ctrl.visible) {
+        node.style.opacity = String(ctrl.opacity);
+      }
+      this.saveLayout();
+    });
+
+    toggleVisBtn?.addEventListener("click", () => {
+      const ctrl = this.getSelectedControl();
+      if (!ctrl) return;
+      ctrl.visible = !ctrl.visible;
+      this.saveLayout();
+      this.renderButtons();
+      this.syncEditorFields();
+    });
+
+    preset2Btn?.addEventListener("click", () => this.applyPreset("default"));
+    preset4Btn?.addEventListener("click", () => this.applyPreset("claw"));
+    resetBtn?.addEventListener("click", () => this.applyPreset("default"));
+    doneBtn?.addEventListener("click", () => {
+      this.saveLayout();
+      this.setEditMode(false);
+    });
+  }
+
+  syncEditorFields() {
+    const ctrl = this.getSelectedControl();
+    if (!ctrl) return;
+    const labelEl = this.editorBarEl.querySelector("#hudSelectedLabel");
+    const sizeRange = this.editorBarEl.querySelector("#hudSizeRange");
+    const opacityRange = this.editorBarEl.querySelector("#hudOpacityRange");
+    const toggleVisBtn = this.editorBarEl.querySelector("#hudToggleVisBtn");
+
+    if (labelEl) labelEl.textContent = `${ctrl.label} (${ctrl.id})`;
+    if (sizeRange) sizeRange.value = String(Math.round(ctrl.size));
+    if (opacityRange) opacityRange.value = String(Math.round(ctrl.opacity * 100));
+    if (toggleVisBtn) toggleVisBtn.textContent = ctrl.visible ? "Yashirish" : "Ko‘rsatish";
+  }
+
+  // --- Gyroscope aiming ---
+
+  setGyroPrefs(partial) {
+    Object.assign(this.gyroPrefs, partial);
+    this.saveGyroPrefs();
+  }
+
+  getScreenAngle() {
+    if (typeof screen?.orientation?.angle === "number") {
+      return screen.orientation.angle;
+    }
+    return typeof window.orientation === "number" ? window.orientation : 0;
+  }
+
+  async enableGyro() {
+    if (this.gyroActive) return true;
+    if (this._gyroEnabling) return false;
+
+    if (!window.isSecureContext) {
+      this.onGyroStatus({
+        active: false,
+        text: "Giroskop uchun HTTPS manzildan (8443-port) kiring"
+      });
+      return false;
+    }
+
+    if (typeof DeviceMotionEvent === "undefined" && typeof DeviceOrientationEvent === "undefined") {
+      this.onGyroStatus({ active: false, text: "Bu qurilmada giroskop qo‘llab-quvvatlanmaydi" });
+      return false;
+    }
+
+    this._gyroEnabling = true;
+    try {
+      // Kick off both iOS permission requests synchronously inside the same tap gesture
+      const permPromises = [];
+      if (typeof DeviceMotionEvent?.requestPermission === "function") {
+        permPromises.push(DeviceMotionEvent.requestPermission());
+      }
+      if (typeof DeviceOrientationEvent?.requestPermission === "function") {
+        permPromises.push(DeviceOrientationEvent.requestPermission().catch(() => "granted"));
+      }
+      if (permPromises.length > 0) {
+        const [motionRes] = await Promise.all(permPromises);
+        if (motionRes !== "granted") {
+          this.onGyroStatus({ active: false, text: "Giroskop ruxsati berilmadi" });
+          return false;
+        }
+      }
+    } catch (err) {
+      this.onGyroStatus({ active: false, text: `Ruxsat xatosi: ${err?.message || err}` });
+      return false;
+    } finally {
+      this._gyroEnabling = false;
+    }
+
+    // Defensive cleanup before attaching listeners
+    if (this._onDeviceMotion) window.removeEventListener("devicemotion", this._onDeviceMotion);
+    if (this._onDeviceOrientation) window.removeEventListener("deviceorientation", this._onDeviceOrientation);
+
+    this.gyroActive = true;
+    this.lastOrientation = null;
+    this.lastMotionTime = 0;
+    this.gyroAccX = 0;
+    this.gyroAccY = 0;
+    this._gotMotionRate = false;
+
+    this._onDeviceMotion = (e) => {
+      if (!this.gyroActive || this.editMode) return;
+      if (this.gyroPrefs.onlyAds && this.activeAdsControls.size === 0) {
+        this.lastMotionTime = 0;
+        return;
+      }
+
+      const rr = e.rotationRate;
+      if (!rr || (rr.alpha == null && rr.beta == null && rr.gamma == null)) return;
+      this._gotMotionRate = true;
+
+      // Use real elapsed frame time (fixes iOS Safari reporting e.interval in seconds instead of ms)
+      const now = performance.now();
+      const dt = this.lastMotionTime > 0 ? clamp((now - this.lastMotionTime) / 1000, 0.004, 0.05) : 0.016;
+      this.lastMotionTime = now;
+
+      const angle = ((this.getScreenAngle() % 360) + 360) % 360;
+      // W3C DeviceMotionEventRotationRate:
+      // beta  = rotation around device X-axis (short edge)
+      // gamma = rotation around device Y-axis (long edge)
+      // alpha = rotation around device Z-axis (screen normal)
+      const a = rr.alpha || 0;
+      const b = rr.beta || 0;
+      const g = rr.gamma || 0;
+
+      // Pitch is always rotation around screen-horizontal axis
+      let pitchRate;
+      let screenUpYawRate;
+      if (angle === 90) {
+        // Landscape-primary (left side up): screen-horiz = Y (gamma), screen-vert = X (beta)
+        screenUpYawRate = -b;
+        pitchRate = -g;
+      } else if (angle === 270) {
+        // Landscape-secondary (right side up)
+        screenUpYawRate = b;
+        pitchRate = g;
+      } else if (angle === 180) {
+        // Portrait upside-down
+        screenUpYawRate = g;
+        pitchRate = b;
+      } else {
+        // Portrait (0°): screen-horiz = X (beta), screen-vert = Y (gamma)
+        screenUpYawRate = -g;
+        pitchRate = -b;
+      }
+
+      // If gravity vector is present, project angular velocity onto world-up so yaw works smoothly
+      // whether the phone is held upright, tilted 45° handheld, or flat on a lap.
+      let yawRate = screenUpYawRate;
+      const ag = e.accelerationIncludingGravity;
+      if (ag && ag.x != null && ag.y != null && ag.z != null) {
+        const mag = Math.hypot(ag.x, ag.y, ag.z);
+        if (mag > 3) {
+          // Device angular velocity vector is (omegaX=beta, omegaY=gamma, omegaZ=alpha);
+          // world-up unit vector is +ag / mag in W3C convention.
+          const worldUpRate = (b * ag.x + g * ag.y + a * ag.z) / mag;
+          yawRate = -worldUpRate;
+        }
+      }
+
+      const sens = this.gyroPrefs.sensitivity * 2.8;
+      const ySign = this.gyroPrefs.invertY ? -1 : 1;
+      this.applyGyroDelta(yawRate * dt * sens, pitchRate * dt * sens * ySign);
+    };
+
+    this._onDeviceOrientation = (e) => {
+      if (!this.gyroActive || this.editMode || this._gotMotionRate) return;
+      if (this.gyroPrefs.onlyAds && this.activeAdsControls.size === 0) {
+        this.lastOrientation = null;
+        return;
+      }
+      if (e.alpha == null || e.beta == null || e.gamma == null) return;
+
+      if (!this.lastOrientation) {
+        this.lastOrientation = { alpha: e.alpha, beta: e.beta, gamma: e.gamma };
+        return;
+      }
+
+      let dAlpha = e.alpha - this.lastOrientation.alpha;
+      if (dAlpha > 180) dAlpha -= 360;
+      if (dAlpha < -180) dAlpha += 360;
+
+      let dBeta = e.beta - this.lastOrientation.beta;
+      if (dBeta > 180) dBeta -= 360;
+      if (dBeta < -180) dBeta += 360;
+
+      const dGamma = e.gamma - this.lastOrientation.gamma;
+      this.lastOrientation = { alpha: e.alpha, beta: e.beta, gamma: e.gamma };
+
+      // Ignore Euler gimbal-lock jump frames (e.g. gamma flipping +89° -> -89°)
+      if (Math.abs(dGamma) > 60 || Math.abs(dBeta) > 60) return;
+
+      const angle = ((this.getScreenAngle() % 360) + 360) % 360;
+      let dx;
+      let dy;
+      if (angle === 90) {
+        dx = -dAlpha;
+        dy = -dGamma;
+      } else if (angle === 270) {
+        dx = -dAlpha;
+        dy = dGamma;
+      } else if (angle === 180) {
+        dx = -dAlpha;
+        dy = dBeta;
+      } else {
+        dx = -dAlpha;
+        dy = -dBeta;
+      }
+
+      const sens = this.gyroPrefs.sensitivity * 3.5;
+      const ySign = this.gyroPrefs.invertY ? -1 : 1;
+      this.applyGyroDelta(dx * sens, dy * sens * ySign);
+    };
+
+    window.addEventListener("devicemotion", this._onDeviceMotion);
+    window.addEventListener("deviceorientation", this._onDeviceOrientation);
+
+    this.onGyroStatus({ active: true, text: "Giroskop faol" });
+    return true;
+  }
+
+  disableGyro() {
+    if (!this.gyroActive) return;
+    this.gyroActive = false;
+    if (this._onDeviceMotion) window.removeEventListener("devicemotion", this._onDeviceMotion);
+    if (this._onDeviceOrientation) window.removeEventListener("deviceorientation", this._onDeviceOrientation);
+    this.lastOrientation = null;
+    this.lastMotionTime = 0;
+    this.onLookEnd();
+    this.onGyroStatus({ active: false, text: "Giroskop o‘chirilgan" });
+  }
+
+  applyGyroDelta(dx, dy) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.gyroAccX += clamp(dx, -60, 60);
+    this.gyroAccY += clamp(dy, -60, 60);
+    const ix = Math.trunc(this.gyroAccX);
+    const iy = Math.trunc(this.gyroAccY);
+    if (ix !== 0 || iy !== 0) {
+      this.gyroAccX -= ix;
+      this.gyroAccY -= iy;
+      this.sendLookDelta(ix, iy);
+    }
+  }
+}

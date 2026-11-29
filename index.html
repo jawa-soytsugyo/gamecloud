@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#080c16" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>GameCloud — Brauzer O‘yin Platformasi</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='14' fill='%2308101f'%3EGC%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container nav">
+      <a class="brand" href="#">
+        <span class="brand-mark">GC</span>
+        Game<span>Cloud</span>
+      </a>
+      <nav class="links">
+        <a href="#catalogSection">O‘yinlar</a>
+        <a href="#howItWorks">Qanday ishlaydi</a>
+      </nav>
+      <div class="nav-right">
+        <div class="cache-pill" id="cacheStatusPill" title="Qurilma brauzer xotirasida saqlangan o‘yin ma’lumotlari">
+          <span class="dot"></span>
+          <span id="cacheStatusText">Kesh: 0 MB</span>
+        </div>
+        <button class="btn btn-primary btn-sm" id="navPlayCsBtn" type="button">CS 1.6 O‘ynash</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero container">
+      <div class="hero-content">
+        <div class="badge" id="deviceModeBadge">PC va Telefon Chrome • WebAssembly + IndexedDB</div>
+        <h1>Haqiqiy o‘yinlarni to‘g‘ridan-to‘g‘ri brauzerda o‘ynang</h1>
+        <p>
+          O‘yin fayllari bir marta qurilmangizga keshlanadi va kompyuter yoki telefon
+          protsessorining o‘zida ishlaydi — sichqoncha, sensorli tugmalar va giroskop bilan.
+        </p>
+        <div class="actions">
+          <button class="btn btn-primary" id="heroPlayBtn" type="button">
+            Counter-Strike 1.6 O‘ynash
+          </button>
+          <a class="btn btn-ghost" href="#catalogSection">Katalogni ko‘rish</a>
+        </div>
+        <div class="lan-banner hidden" id="lanBanner">
+          <span>Telefondan kirish (Wi-Fi):</span>
+          <a id="lanHttpsLink" href="#" target="_blank" rel="noopener"></a>
+        </div>
+      </div>
+
+      <aside class="hero-spotlight">
+        <div class="spotlight-art cs16-art">
+          <span class="game-tag">TAYYOR • PC VA TELEFON</span>
+          <div class="spotlight-title">COUNTER-STRIKE 1.6</div>
+          <div class="spotlight-sub">Xash3D WebAssembly • de_dust2, botlar, sensor va giroskop</div>
+        </div>
+        <div class="spotlight-meta">
+          <div>
+            <span class="meta-label">Dvigatel</span>
+            <strong>Xash3D WASM</strong>
+          </div>
+          <div>
+            <span class="meta-label">Kesh</span>
+            <strong>IndexedDB</strong>
+          </div>
+          <div>
+            <span class="meta-label">Keyingi o‘yin</span>
+            <strong>Blur</strong>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="catalog-section container" id="catalogSection">
+      <div class="section-head">
+        <div>
+          <h2>O‘yinlar katalogi</h2>
+          <p class="section-sub">O‘yinni tanlang — qurilmangizga avtomatik moslashadi</p>
+        </div>
+        <div class="catalog-controls">
+          <input
+            type="search"
+            id="searchInput"
+            class="search-input"
+            placeholder="O‘yin qidirish (CS 1.6, Blur)..."
+            aria-label="O‘yin qidirish"
+          />
+          <div class="filter-pills" role="group" aria-label="Janr bo‘yicha filtrlash">
+            <button class="filter-pill active" data-category="all" type="button">Barchasi</button>
+            <button class="filter-pill" data-category="shooter" type="button">Shooter</button>
+            <button class="filter-pill" data-category="racing" type="button">Poyga</button>
+            <button class="filter-pill" data-category="ready" type="button">Tayyor</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="catalog-grid" id="catalogGrid"></div>
+    </section>
+
+    <section class="how-section container" id="howItWorks">
+      <h2>Qanday ishlaydi?</h2>
+      <div class="how-grid">
+        <article class="card">
+          <div class="step-num">01</div>
+          <h3>Bitta manzil — PC va Telefon</h3>
+          <p>Kompyuterda sichqoncha bilan, telefonda esa sensorli tugmalar va giroskop bilan avtomatik ochiladi.</p>
+        </article>
+        <article class="card">
+          <div class="step-num">02</div>
+          <h3>Qurilmada saqlanadi</h3>
+          <p><code>IndexedDB</code> xotirasida keshlanadi — keyin internetdan qayta yuklanmaydi.</p>
+        </article>
+        <article class="card">
+          <div class="step-num">03</div>
+          <h3>O‘z protsessorida ishlaydi</h3>
+          <p>WebAssembly dvigateli o‘yinni to‘g‘ridan-to‘g‘ri Chrome ichida ishga tushiradi.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <p>GameCloud • Counter-Strike 1.6 (PC &amp; Mobile WASM) • Blur navbatda</p>
+  </footer>
+
+  <!-- Unified PC + Mobile Counter-Strike 1.6 Player -->
+  <div class="modal-backdrop hidden" id="cs16Modal" role="dialog" aria-modal="true" aria-labelledby="modalGameTitle">
+    <div class="modal-shell">
+      <div class="modal-topbar" id="modalTopbar">
+        <div class="modal-title-group">
+          <span class="modal-dot"></span>
+          <h2 id="modalGameTitle">Counter-Strike 1.6</h2>
+          <span class="pill-mini" id="xashStatusBadge">Tayyor</span>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn btn-ghost btn-sm" id="toggleMobileHudBtn" type="button">Tugmalar: O‘chiq</button>
+          <button class="btn btn-ghost btn-sm" id="editHudBtn" type="button">Joylashuv</button>
+          <button class="btn btn-ghost btn-sm" id="toggleGyroPanelBtn" type="button">Giroskop</button>
+          <button class="btn btn-ghost btn-sm" id="toggleToolsBtn" type="button">Kesh</button>
+          <button class="btn btn-ghost btn-sm" id="fullscreenBtn" type="button">To‘liq ekran</button>
+          <button class="btn btn-danger btn-sm" id="closeModalBtn" type="button">Yopish</button>
+        </div>
+      </div>
+
+      <div class="gyro-bar hidden" id="gyroPanel">
+        <div class="gyro-row">
+          <button class="btn btn-primary btn-sm" id="gyroPowerBtn" type="button">Giroskopni yoqish</button>
+          <span class="pill-mini" id="gyroStatusBadge">Giroskop o‘chirilgan</span>
+          <label class="gyro-ctrl">
+            Sezgirlik:
+            <input type="range" id="gyroSensRange" min="0.5" max="6" step="0.1" value="2.2" />
+            <span id="gyroSensVal">2.2</span>
+          </label>
+          <label class="gyro-check">
+            <input type="checkbox" id="gyroInvertY" />
+            Teskari Y
+          </label>
+          <label class="gyro-check">
+            <input type="checkbox" id="gyroOnlyAds" />
+            Faqat otish/zoomda
+          </label>
+        </div>
+        <p class="small-muted hidden" id="gyroHttpsHint"></p>
+      </div>
+
+      <div class="cs-player-body" id="csPlayerBody">
+        <div class="cs-stage-col">
+          <div class="xash-canvas-wrap" id="xashCanvasWrap">
+            <canvas id="canvas" width="1024" height="576"></canvas>
+
+            <!-- Customizable Mobile Touch HUD Layer -->
+            <div class="mobile-hud-layer hidden" id="mobileHudLayer"></div>
+
+            <!-- Floating Mini Controls visible during Mobile / Fullscreen play -->
+            <div class="hud-quick-bar hidden" id="hudQuickBar">
+              <button class="hud-mini-btn" id="quickSettingsBtn" type="button">⚙ Sozlamalar</button>
+              <button class="hud-mini-btn" id="quickGyroBtn" type="button">🎯 Giroskop</button>
+              <button class="hud-mini-btn" id="quickEditHudBtn" type="button">✋ Tugmalar</button>
+              <button class="hud-mini-btn" id="quickNumPadBtn" type="button">1–9 Menyu</button>
+              <button class="hud-mini-btn" id="quickFsBtn" type="button">⛶ Ekran</button>
+            </div>
+
+            <!-- Quick Number Bar for Team Select (1/2) & Buy Menu (1-8, 0) -->
+            <div class="m-numpad hidden" id="numpadBar">
+              <button class="m-num-btn" data-slot="1" type="button">1</button>
+              <button class="m-num-btn" data-slot="2" type="button">2</button>
+              <button class="m-num-btn" data-slot="3" type="button">3</button>
+              <button class="m-num-btn" data-slot="4" type="button">4</button>
+              <button class="m-num-btn" data-slot="5" type="button">5</button>
+              <button class="m-num-btn" data-slot="6" type="button">6</button>
+              <button class="m-num-btn" data-slot="7" type="button">7</button>
+              <button class="m-num-btn" data-slot="8" type="button">8</button>
+              <button class="m-num-btn" data-slot="10" type="button">0</button>
+              <button class="m-num-btn m-num-close" id="closeNumpadBtn" type="button">✕</button>
+            </div>
+
+            <!-- Drag-and-Drop Button Layout Editor Toolbar -->
+            <div class="hud-editor-bar hidden" id="hudEditorBar">
+              <div class="hud-editor-row">
+                <strong id="hudSelectedLabel">OTISH</strong>
+                <label>O‘lcham <input type="range" id="hudSizeRange" min="40" max="160" value="78" /></label>
+                <label>Shaffoflik <input type="range" id="hudOpacityRange" min="25" max="100" value="85" /></label>
+                <button class="btn btn-ghost btn-sm" id="hudToggleVisBtn" type="button">Yashirish</button>
+              </div>
+              <div class="hud-editor-row">
+                <button class="btn btn-ghost btn-sm" id="hudPreset2Btn" type="button">2 barmoq</button>
+                <button class="btn btn-ghost btn-sm" id="hudPreset4Btn" type="button">4 barmoq</button>
+                <button class="btn btn-ghost btn-sm" id="hudResetBtn" type="button">Asliga qaytarish</button>
+                <button class="btn btn-primary btn-sm" id="hudDoneBtn" type="button">Saqlash</button>
+              </div>
+            </div>
+
+            <!-- Mobile / Fullscreen In-Game Settings Drawer -->
+            <div class="m-drawer-backdrop hidden" id="mobileSettingsDrawer">
+              <div class="m-drawer">
+                <div class="m-drawer-head">
+                  <h3>CS 1.6 Sozlamalari</h3>
+                  <button class="btn btn-ghost btn-sm" id="closeMobileSettingsBtn" type="button">Yopish</button>
+                </div>
+
+                <div class="m-section">
+                  <div class="m-section-row">
+                    <strong>Giroskop</strong>
+                    <span class="pill-mini" id="drawerGyroStatus">O‘chirilgan</span>
+                  </div>
+                  <div class="m-section-row">
+                    <button class="btn btn-primary btn-sm" id="drawerGyroPowerBtn" type="button">Giroskopni yoqish</button>
+                    <label class="gyro-check"><input type="checkbox" id="drawerGyroInvertY" /> Teskari Y</label>
+                    <label class="gyro-check"><input type="checkbox" id="drawerGyroOnlyAds" /> Faqat otish/zoom</label>
+                  </div>
+                  <label class="m-range-row">
+                    Sezgirlik: <strong id="drawerGyroSensVal">2.2</strong>
+                    <input type="range" id="drawerGyroSensRange" min="0.5" max="6" step="0.1" value="2.2" />
+                  </label>
+                  <p class="small-muted hidden" id="drawerGyroHttpsHint"></p>
+                </div>
+
+                <div class="m-section">
+                  <div class="m-section-row"><strong>Tezlik (Kuchsiz tel / PC uchun)</strong></div>
+                  <div class="m-btn-grid">
+                    <button class="btn btn-ghost btn-sm" data-perf="ultra" type="button">⚡ Ultra-yengil</button>
+                    <button class="btn btn-ghost btn-sm" data-perf="balanced" type="button">⚖ Muvozanat</button>
+                    <button class="btn btn-ghost btn-sm" data-perf="high" type="button">✨ Yuqori</button>
+                  </div>
+                </div>
+
+                <div class="m-section">
+                  <div class="m-section-row"><strong>Tezkor buyruqlar</strong></div>
+                  <div class="m-btn-grid">
+                    <button class="btn btn-ghost btn-sm" data-cmd="chooseteam" type="button">Jamoa</button>
+                    <button class="btn btn-ghost btn-sm" data-cmd="buy" type="button">Do‘kon</button>
+                    <button class="btn btn-ghost btn-sm" data-cmd="map de_dust2" type="button">de_dust2</button>
+                    <button class="btn btn-ghost btn-sm" data-cmd="map de_inferno" type="button">de_inferno</button>
+                    <button class="btn btn-ghost btn-sm" data-cmd="map de_nuke" type="button">de_nuke</button>
+                    <button class="btn btn-ghost btn-sm" data-cmd="map cs_assault" type="button">cs_assault</button>
+                  </div>
+                </div>
+
+                <div class="m-section">
+                  <div class="m-section-row">
+                    <span>Kesh: <strong id="drawerCacheTotal">0 MB</strong></span>
+                    <button class="btn btn-danger btn-sm" id="drawerClearCacheBtn" type="button">Keshni tozalash</button>
+                  </div>
+                  <div class="m-section-row">
+                    <button class="btn btn-ghost btn-sm" id="drawerToggleHudBtn" type="button">Tugmalar: Yoqiq</button>
+                    <button class="btn btn-ghost btn-sm" id="drawerEditHudBtn" type="button">Joylashuv</button>
+                    <button class="btn btn-danger btn-sm" id="drawerExitGameBtn" type="button">O‘yindan chiqish</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Launch Screen Overlay (Unified PC & Mobile) -->
+            <div class="stage-overlay" id="cs16Overlay">
+              <div class="overlay-card">
+                <div class="overlay-head-row">
+                  <div class="badge" id="overlayCacheBadge">Qurilma keshi tekshirilmoqda...</div>
+                  <div class="mode-switch" role="group" aria-label="Qurilma rejimi">
+                    <button class="mode-btn" id="modePcBtn" data-mode="pc" type="button">💻 PC</button>
+                    <button class="mode-btn" id="modeMobileBtn" data-mode="mobile" type="button">📱 Telefon</button>
+                  </div>
+                </div>
+                <h3>Counter-Strike 1.6</h3>
+                <p id="overlayDesc">
+                  O‘yin fayllari bir marta qurilmangizga saqlanadi va brauzer ichida ishga tushadi.
+                </p>
+
+                <div class="launch-options">
+                  <div class="opt-field">
+                    <label for="playerNameInput">O‘yinchi nomi</label>
+                    <input type="text" id="playerNameInput" value="GameCloud" maxlength="24" />
+                  </div>
+                  <div class="opt-field">
+                    <label for="startMapSelect">Xarita</label>
+                    <select id="startMapSelect">
+                      <option value="de_dust2">de_dust2</option>
+                      <option value="de_inferno">de_inferno</option>
+                      <option value="de_nuke">de_nuke</option>
+                      <option value="de_train">de_train</option>
+                      <option value="cs_assault">cs_assault</option>
+                      <option value="cs_italy">cs_italy</option>
+                      <option value="menu">Asosiy menyu</option>
+                    </select>
+                  </div>
+                  <div class="opt-field">
+                    <label for="qualitySelect">Protsessor / Grafika</label>
+                    <select id="qualitySelect">
+                      <option value="ultra">⚡ Ultra-yengil — 480×270 (Kuchsiz tel / PC)</option>
+                      <option value="fast">Tez — 640×360 (60 FPS, kam RAM)</option>
+                      <option value="balanced">Muvozanat — 800×450 (Telefon tavsiya)</option>
+                      <option value="high">Yuqori — 960×540</option>
+                      <option value="pc">PC HD — 1024×576</option>
+                    </select>
+                  </div>
+                  <div class="opt-field">
+                    <label for="botCountSelect">Botlar soni</label>
+                    <select id="botCountSelect">
+                      <option value="0">0 ta bot (eng yengil mashq)</option>
+                      <option value="2">2 ta bot (kuchsiz tel / PC)</option>
+                      <option value="4">4 ta bot (telefon tavsiya)</option>
+                      <option value="6">6 ta bot</option>
+                      <option value="9" selected>9 ta bot (kuchli PC)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="progress-wrap hidden" id="downloadProgressWrap">
+                  <div class="progress-track">
+                    <div class="progress-fill" id="downloadProgressBar"></div>
+                  </div>
+                  <span class="progress-text" id="downloadProgressText">0%</span>
+                </div>
+
+                <p class="status-line" id="launchStatusText"></p>
+
+                <div class="overlay-btns">
+                  <button class="btn btn-primary" id="playCsBtn" type="button">Yuklab olish va O‘ynash</button>
+                  <button class="btn btn-ghost hidden" id="overlayCloseBtn" type="button">Orqaga</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtle portrait-orientation prompt while in-game on phones -->
+            <div class="m-rotate-hint hidden" id="rotateHint">
+              📱 Qulayroq o‘ynash uchun telefonni gorizontal (yonbosh) aylantiring
+            </div>
+          </div>
+
+          <div class="arena-footer-bar" id="arenaFooterBar">
+            <span>Jamoa tanlash: <code>1</code> (T) yoki <code>2</code> (CT), keyin <code>1–4</code> • Do‘kon: <code>B</code> • To‘liq ekran: <code>Ctrl + F</code> • Menyu / Kursor: <code>Esc</code></span>
+          </div>
+        </div>
+
+        <aside class="xash-sidebar hidden" id="toolsSidebar">
+          <div class="panel-box">
+            <div class="panel-box-head">
+              <h3>Qurilma xotirasi (IndexedDB)</h3>
+              <span class="pill-mini" id="storageQuotaText">...</span>
+            </div>
+            <p class="small-muted">Saqlangan hajm: <strong id="cachedTotalText">0 MB</strong></p>
+
+            <div class="cache-list" id="cacheList"></div>
+
+            <div class="field-group">
+              <label for="localZipInput">Qo‘shimcha `.zip` yuklash (ixtiyoriy)</label>
+              <div class="input-row">
+                <input type="file" id="localZipInput" accept=".zip" />
+                <button class="btn btn-ghost btn-sm" id="uploadZipBtn" type="button">Saqlash</button>
+              </div>
+            </div>
+
+            <button class="btn btn-danger btn-sm" id="clearCacheBtn" type="button">Keshni tozalash</button>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-box-head">
+              <h3>Konsol</h3>
+              <button class="btn btn-ghost btn-sm" id="quitXashBtn" type="button">To‘xtatish</button>
+            </div>
+            <div class="console-log" id="xashConsoleLog"></div>
+            <div class="console-input-row">
+              <input type="text" id="xashCmdInput" placeholder="masalan: map de_dust2" />
+              <button class="btn btn-ghost btn-sm" id="xashSendCmdBtn" type="button">Yuborish</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/cs16-wasm/xash-cs.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

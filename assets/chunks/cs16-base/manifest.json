@@ -1,0 +1,34 @@
+{
+    "parts":  [
+                  {
+                      "file":  "part-00.bin",
+                      "size":  23068672
+                  },
+                  {
+                      "file":  "part-01.bin",
+                      "size":  23068672
+                  },
+                  {
+                      "file":  "part-02.bin",
+                      "size":  23068672
+                  },
+                  {
+                      "file":  "part-03.bin",
+                      "size":  23068672
+                  },
+                  {
+                      "file":  "part-04.bin",
+                      "size":  23068672
+                  },
+                  {
+                      "file":  "part-05.bin",
+                      "size":  23068672
+                  },
+                  {
+                      "file":  "part-06.bin",
+                      "size":  22441011
+                  }
+              ],
+    "version":  "base-v1",
+    "totalSize":  160853043
+}

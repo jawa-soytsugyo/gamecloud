@@ -1,0 +1,757 @@
+const WASM_BASE = "./vendor/cs16-wasm";
+
+function ensureDir(fs, dirPath) {
+  if (!dirPath) return;
+  if (typeof fs.mkdirTree === "function") {
+    fs.mkdirTree(dirPath);
+    return;
+  }
+  const parts = dirPath.split("/").filter(Boolean);
+  let current = "";
+  for (const part of parts) {
+    current += `/${part}`;
+    try {
+      if (!fs.analyzePath(current).exists) fs.mkdir(current);
+    } catch {
+      // Directory exists
+    }
+  }
+}
+
+/**
+ * Ensures cstrike/liblist.gam specifies gamedll_linux "dlls/cs.so" so Xash3D WASM loads cs_emscripten_wasm32.so.
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array}
+ */
+function patchLiblistGam(bytes) {
+  const text = new TextDecoder().decode(bytes);
+  if (/gamedll_linux/i.test(text)) {
+    const fixed = text.replace(/gamedll_linux\s+"[^"]*"/i, 'gamedll_linux "dlls/cs.so"');
+    return new TextEncoder().encode(fixed);
+  }
+  return new TextEncoder().encode(`${text.trimEnd()}\ngamedll_linux "dlls/cs.so"\n`);
+}
+
+function getGraphicsSettingsForQuality(quality) {
+  if (quality === "ultra") {
+    return {
+      maxSize: "256",
+      vidScale: "0.65",
+      anisotropy: "1",
+      minModels: "1",
+      hiModels: "0",
+      lowEnd: true
+    };
+  }
+  if (quality === "fast") {
+    return {
+      maxSize: "512",
+      vidScale: "0.8",
+      anisotropy: "2",
+      minModels: "1",
+      hiModels: "0",
+      lowEnd: true
+    };
+  }
+  if (quality === "balanced") {
+    return {
+      maxSize: "512",
+      vidScale: "0.9",
+      anisotropy: "4",
+      minModels: "0",
+      hiModels: "1",
+      lowEnd: false
+    };
+  }
+  return {
+    maxSize: "1024",
+    vidScale: "1.0",
+    anisotropy: "8",
+    minModels: "0",
+    hiModels: "1",
+    lowEnd: false
+  };
+}
+
+/**
+ * Cleans Windows GSClient config.cfg settings that conflict with browser Xash3D
+ * (e.g. VGUI menus, low volume, gl_round_down 3, gl_keeptjunctions 0, gl_overbright 0, blocky smoke).
+ * @param {Uint8Array} bytes
+ * @param {string} quality
+ * @returns {Uint8Array}
+ */
+function patchConfigCfg(bytes, quality = "balanced") {
+  let text = new TextDecoder().decode(bytes);
+  const { maxSize, anisotropy, minModels, hiModels } = getGraphicsSettingsForQuality(quality);
+  text = text.replace(/setinfo\s+"_vgui_menus"\s+"1"/gi, 'setinfo "_vgui_menus" "0"');
+  text = text.replace(/gl_max_size\s+"[^"]*"/gi, `gl_max_size "${maxSize}"`);
+  text = text.replace(/gl_round_down\s+"[^"]*"/gi, 'gl_round_down "0"');
+  text = text.replace(/gl_keeptjunctions\s+"[^"]*"/gi, 'gl_keeptjunctions "1"');
+  text = text.replace(/gl_overbright\s+"[^"]*"/gi, 'gl_overbright "1"');
+  text = text.replace(/gl_polyoffset\s+"[^"]*"/gi, 'gl_polyoffset "0.1"');
+  text = text.replace(/gl_ansio\s+"[^"]*"/gi, `gl_anisotropy "${anisotropy}"`);
+  text = text.replace(/^gl_texturemode\s+.*$/gim, "");
+  text = text.replace(/^gl_picmip\s+.*$/gim, "");
+  text = text.replace(/^gl_playermip\s+.*$/gim, "");
+  text = text.replace(/fastsprites\s+"[^"]*"/gi, 'fastsprites "0"');
+  text = text.replace(/cl_himodels\s+"[^"]*"/gi, `cl_himodels "${hiModels}"`);
+  text = text.replace(/cl_minmodels\s+"[^"]*"/gi, `cl_minmodels "${minModels}"`);
+  text = text.replace(/^gamma\s+"[^"]*"/gim, 'gamma "2.8"');
+  text = text.replace(/^brightness\s+"[^"]*"/gim, 'brightness "1.5"');
+  text = text.replace(/m_rawinput\s+"0"/gi, 'm_rawinput "1"');
+  text = text.replace(/^volume\s+"[^"]*"/gim, 'volume "0.85"');
+  text = text.replace(/^bgmvolume\s+"[^"]*"/gim, 'bgmvolume "0.5"');
+  text = text.replace(/^suitvolume\s+"[^"]*"/gim, 'suitvolume "0.5"');
+  return new TextEncoder().encode(text);
+}
+
+/**
+ * Patches cstrike/userconfig.cfg (executed at the end of config.cfg) so GSClient's
+ * low-spec overrides never break lighting, textures, seams, or smoke sprites.
+ * @param {Uint8Array} bytes
+ * @param {string} quality
+ * @returns {Uint8Array}
+ */
+function patchUserConfigCfg(bytes, quality = "balanced") {
+  let text = new TextDecoder().decode(bytes);
+  const { maxSize, minModels, hiModels } = getGraphicsSettingsForQuality(quality);
+  text = text.replace(/^gl_picmip\s+.*$/gim, "");
+  text = text.replace(/^gl_playermip\s+.*$/gim, "");
+  text = text.replace(/^gl_texturemode\s+.*$/gim, "");
+  text = text.replace(/gl_max_size\s+"[^"]*"/gi, `gl_max_size "${maxSize}"`);
+  text = text.replace(/gl_keeptjunctions\s+"[^"]*"/gi, 'gl_keeptjunctions "1"');
+  text = text.replace(/fastsprites\s+"[^"]*"/gi, 'fastsprites "0"');
+  text = text.replace(/cl_himodels\s+"[^"]*"/gi, `cl_himodels "${hiModels}"`);
+  text = text.replace(/cl_minmodels\s+"[^"]*"/gi, `cl_minmodels "${minModels}"`);
+  return new TextEncoder().encode(text);
+}
+
+/**
+ * Launches real Counter-Strike 1.6 inside WebGL2 Canvas via Xash3D-FWGS + cs16-client WASM.
+ */
+export class XashLauncher {
+  constructor(opts) {
+    this.canvas = opts.canvas;
+    this.onLog = opts.onLog || (() => {});
+    this.onStatus = opts.onStatus || (() => {});
+    this.onReady = opts.onReady || (() => {});
+    this.onMapLoaded = opts.onMapLoaded || (() => {});
+    this.onDisconnect = opts.onDisconnect || (() => {});
+    this.onMenuStateChange = opts.onMenuStateChange || (() => {});
+    this.onExit = opts.onExit || (() => {});
+    this.isMobileHudActive = opts.isMobileHudActive || (() => false);
+    this.em = null;
+    this.running = false;
+    this.hasBooted = false;
+    this.inGame = false;
+    this.touchLookEnabled = false;
+    this.virtualFinger = null;
+    this.audioContext = null;
+    this._cursorObserver = null;
+    this._lastCursor = null;
+    this._bindCanvasInputHooks();
+  }
+
+  _bindCanvasInputHooks() {
+    if (!this.canvas || this._hooksBound) return;
+    this._hooksBound = true;
+
+    // Guard canvas.requestPointerLock so Xash3D/SDL2 never hijacks taps when mobile HUD is active.
+    // On PC, Xash3D/SDL2 natively calls requestPointerLock in FPS gameplay and exits it in menus!
+    if (typeof this.canvas.requestPointerLock === "function") {
+      const origRequestPointerLock = this.canvas.requestPointerLock.bind(this.canvas);
+      this.canvas.requestPointerLock = (...args) => {
+        if (this.isMobileHudActive()) {
+          return Promise.resolve();
+        }
+        return origRequestPointerLock(...args);
+      };
+    }
+
+    document.addEventListener("pointerlockchange", () => {
+      if (this.isMobileHudActive() && document.pointerLockElement === this.canvas) {
+        document.exitPointerLock?.();
+      }
+    });
+
+    // Prevent browser right-click menu so MOUSE2 (zoom/silencer/burst) works like real CS 1.6
+    this.canvas.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+    });
+
+    // Always resume Web Audio on first canvas click (pointer lock is handled natively by Xash3D/SDL2)
+    this.canvas.addEventListener("mousedown", () => {
+      this.resumeAudio();
+    });
+
+    const unlock = () => this.resumeAudio();
+    document.addEventListener("pointerdown", unlock, { passive: true });
+    document.addEventListener("keydown", unlock, { passive: true });
+    document.addEventListener("touchstart", unlock, { passive: true });
+
+    // Observe canvas.style.cursor set by Xash3D/SDL2 ("none" in FPS gameplay, "default" in menus)
+    this._cursorObserver = new MutationObserver(() => {
+      if (!this.running) return;
+      const cur = this.canvas.style.cursor || "default";
+      if (cur !== this._lastCursor) {
+        this._lastCursor = cur;
+        this.onMenuStateChange({ menuVisible: cur !== "none", cursor: cur });
+      }
+    });
+    this._cursorObserver.observe(this.canvas, { attributes: true, attributeFilter: ["style"] });
+  }
+
+  /**
+   * Resumes SDL2's AudioContext so CS 1.6 sound plays reliably under Chrome autoplay policies.
+   */
+  resumeAudio() {
+    const ctx = this.em?.SDL2?.audioContext || this.audioContext;
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+  }
+
+  /**
+   * Starts Counter-Strike 1.6 with unpacked `valve/` + `cstrike/` virtual files.
+   */
+  async launch(config) {
+    if (this.running) {
+      this.onLog("[GameCloud] CS 1.6 allaqachon ishlamoqda.");
+      return;
+    }
+
+    if (typeof window.Xash3D !== "function") {
+      this.onStatus("Xash3D topilmadi");
+      throw new Error("vendor/cs16-wasm/xash-cs.js yuklanmadi.");
+    }
+
+    const {
+      unpacked,
+      playerName = "GameCloud",
+      startMap = "de_dust2",
+      botCount = 9,
+      audioContext = null,
+      renderWidth = null,
+      renderHeight = null,
+      quality = "balanced",
+      mobileMode = false
+    } = config;
+    this.audioContext = audioContext;
+
+    if (!unpacked || unpacked.files.size === 0 || !unpacked.hasCstrike || !unpacked.hasValve) {
+      this.onStatus("Fayllar yetarli emas");
+      throw new Error("Keshlangan arxiv ichida valve/ va cstrike/ papkalari topilmadi.");
+    }
+
+    // Note: intentionally omit desynchronized:true — it causes tearing/flickering/black frames on Chrome WebGL2
+    const gl = this.canvas.getContext("webgl2", {
+      alpha: false,
+      depth: true,
+      stencil: true,
+      antialias: false,
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: false
+    });
+
+    if (!gl) {
+      this.onStatus("WebGL2 yo‘q");
+      throw new Error("Brauzeringiz WebGL2 ni qo‘llab-quvvatlamaydi.");
+    }
+
+    this.onStatus("Dvigatel yuklanmoqda...");
+    this.onLog(`[GameCloud] WASM va menyu resurslari yuklanmoqda (${unpacked.files.size} ta fayl)...`);
+
+    // Load Xash3D extras.pk3 (fonts, menu buttons, UI icons)
+    let extrasBytes = null;
+    try {
+      const extrasRes = await fetch(`${WASM_BASE}/extras.pk3`);
+      if (extrasRes.ok) {
+        extrasBytes = new Uint8Array(await extrasRes.arrayBuffer());
+      }
+    } catch (e) {
+      this.onLog(`[Ogohlantirish] extras.pk3 yuklanmadi: ${e?.message || e}`);
+    }
+
+    const renderW = renderWidth || this.canvas.width || 1024;
+    const renderH = renderHeight || this.canvas.height || 576;
+    this.canvas.width = renderW;
+    this.canvas.height = renderH;
+
+    const { maxSize, vidScale, anisotropy, minModels, hiModels, lowEnd } = getGraphicsSettingsForQuality(quality);
+    const startingInMenu = !startMap || startMap === "menu";
+
+    const args = [
+      "-windowed",
+      "-width",
+      String(renderW),
+      "-height",
+      String(renderH),
+      "-game",
+      "cstrike",
+      "+_vgui_menus",
+      "0",
+      "+name",
+      playerName.trim() || "GameCloud",
+      "+hostname",
+      "GameCloud",
+      "+bot_quota",
+      String(botCount),
+      "+bot_difficulty",
+      "1",
+      "+bot_join_after_player",
+      "1",
+      "+bot_auto_vacate",
+      "1",
+      "+mp_autoteambalance",
+      "1",
+      "+mp_limitteams",
+      "0",
+      "+mp_freezetime",
+      "0",
+      "+maxplayers",
+      "16",
+      "+touch_config_file",
+      "touch.cfg",
+      "+touch_enable",
+      mobileMode && !startingInMenu ? "1" : "0",
+      "+touch_in_menu",
+      "0",
+      "+touch_nonlinear_look",
+      "0",
+      "+touch_yaw",
+      "180",
+      "+touch_pitch",
+      "135",
+      "+m_rawinput",
+      "1",
+      "+mlook",
+      "+sensitivity",
+      "3",
+      "+volume",
+      "0.85",
+      "+fps_max",
+      "60",
+      "+vid_scale",
+      vidScale,
+      "+gl_max_size",
+      maxSize,
+      "+gl_round_down",
+      "0",
+      "+gl_texture_nearest",
+      "0",
+      "+gl_lightmap_nearest",
+      "0",
+      "+gl_anisotropy",
+      anisotropy,
+      "+gl_keeptjunctions",
+      "1",
+      "+gl_overbright",
+      "1",
+      "+gl_polyoffset",
+      "0.1",
+      "+gl_clear",
+      "1",
+      "+r_lighting_extended",
+      "1",
+      "+r_lighting_ambient",
+      "0.58",
+      "+r_lighting_modulate",
+      "0.85",
+      "+gamma",
+      "2.8",
+      "+brightness",
+      "1.5",
+      "+fastsprites",
+      "0",
+      "+cl_himodels",
+      hiModels,
+      "+cl_minmodels",
+      minModels,
+      "+gl_check_errors",
+      "0",
+      "+developer",
+      "0"
+    ];
+
+    if (mobileMode || lowEnd) {
+      args.push(
+        "+cl_shadows",
+        "0",
+        "+cl_weather",
+        "0",
+        "+max_shells",
+        "0",
+        "+max_smokepuffs",
+        "0",
+        "+r_dynamic",
+        "0",
+        "+r_detailtextures",
+        "0",
+        "+mp_decals",
+        lowEnd ? "0" : "32",
+        "+r_decals",
+        lowEnd ? "0" : "32",
+        "+cl_corpsestay",
+        lowEnd ? "5" : "30"
+      );
+    }
+
+    if (quality === "ultra") {
+      args.push(
+        "+violence_ablood",
+        "0",
+        "+violence_hblood",
+        "0",
+        "+violence_agibs",
+        "0",
+        "+violence_hgibs",
+        "0",
+        "+cl_showfps",
+        "1"
+      );
+    }
+
+    if (!startingInMenu) {
+      args.push("+map", startMap);
+    }
+
+    const filesMap = {
+      "xash.wasm": `${WASM_BASE}/xash.wasm`,
+      "filesystem_stdio.wasm": `${WASM_BASE}/filesystem_stdio.wasm`,
+      "/rodir/filesystem_stdio.so": `${WASM_BASE}/filesystem_stdio.wasm`,
+      "/rwdir/filesystem_stdio.so": `${WASM_BASE}/filesystem_stdio.wasm`,
+      "libref_gles3compat.wasm": `${WASM_BASE}/libref_gles3compat.wasm`,
+      "cl_dlls/menu_emscripten_wasm32.wasm": `${WASM_BASE}/menu_emscripten_wasm32.wasm`,
+      "dlls/cs_emscripten_wasm32.so": `${WASM_BASE}/cs_emscripten_wasm32.wasm`,
+      "cl_dlls/client_emscripten_wasm32.wasm": `${WASM_BASE}/client_emscripten_wasm32.wasm`
+    };
+
+    try {
+      const selfRef = this;
+      const preloadedSDL2 = this.audioContext ? { audioContext: this.audioContext } : undefined;
+      this.hasBooted = true;
+      this.inGame = false;
+      this._lastCursor = null;
+
+      this.em = await window.Xash3D({
+        arguments: args,
+        canvas: this.canvas,
+        ctx: gl,
+        // Let Xash3D/SDL2 manage pointer lock natively so menus (Create game -> Ok) never lose cursor!
+        elementPointerLock: false,
+        ...(preloadedSDL2 ? { SDL2: preloadedSDL2 } : {}),
+        dynamicLibraries: [
+          "filesystem_stdio.wasm",
+          "libref_gles3compat.wasm",
+          "cl_dlls/menu_emscripten_wasm32.wasm",
+          "dlls/cs_emscripten_wasm32.so",
+          "cl_dlls/client_emscripten_wasm32.wasm",
+          "/rodir/filesystem_stdio.so",
+          "/rwdir/filesystem_stdio.so"
+        ],
+        onRuntimeInitialized: function onRuntimeInitialized() {
+          selfRef.em = this;
+          selfRef.onStatus("Fayllar yozilmoqda...");
+          const fs = this.FS;
+          let count = 0;
+          const availableMaps = [];
+
+          // Stream entries into Emscripten FS and delete JS-side buffers incrementally to lower peak RAM
+          for (const [relPath, bytes] of unpacked.files.entries()) {
+            unpacked.files.delete(relPath);
+            const target = `/rodir/${relPath}`;
+            const slash = target.lastIndexOf("/");
+            if (slash > 0) {
+              ensureDir(fs, target.slice(0, slash));
+            }
+            const lower = relPath.toLowerCase();
+            if (lower.startsWith("cstrike/maps/") && lower.endsWith(".bsp")) {
+              const mapName = relPath.slice("cstrike/maps/".length, -4);
+              if (mapName) availableMaps.push(mapName);
+            }
+            let dataToWrite = bytes;
+            if (lower === "cstrike/liblist.gam") {
+              dataToWrite = patchLiblistGam(bytes);
+            } else if (lower === "cstrike/config.cfg") {
+              dataToWrite = patchConfigCfg(bytes, quality);
+            } else if (lower === "cstrike/userconfig.cfg") {
+              dataToWrite = patchUserConfigCfg(bytes, quality);
+            }
+            fs.writeFile(target, dataToWrite);
+            count += 1;
+          }
+
+          if (extrasBytes) {
+            ensureDir(fs, "/rodir/valve");
+            fs.writeFile("/rodir/valve/extras.pk3", extrasBytes);
+            extrasBytes = null;
+            count += 1;
+          }
+
+          ensureDir(fs, "/rodir/cstrike");
+          // Empty touch.cfg so enabling touch-look never draws built-in missing-texture bitmap buttons
+          fs.writeFile(
+            "/rodir/cstrike/touch.cfg",
+            new TextEncoder().encode("// GameCloud custom HUD\ntouch_removeall\n")
+          );
+          // Dynamically generate mapcycle.txt matching only maps present in the loaded pack
+          if (availableMaps.length > 0) {
+            availableMaps.sort();
+            fs.writeFile(
+              "/rodir/cstrike/mapcycle.txt",
+              new TextEncoder().encode(`${availableMaps.join("\n")}\n`)
+            );
+          }
+
+          fs.chdir("/rodir");
+          selfRef.running = true;
+          selfRef.touchLookEnabled = Boolean(mobileMode && !startingInMenu);
+          selfRef.resumeAudio();
+          selfRef.onStatus("Ishlamoqda");
+          selfRef.onLog(`[GameCloud] ${count} ta fayl yuklandi. CS 1.6 ishga tushdi!`);
+
+          // Defer onReady until after Emscripten's callMain() has initialized engine command subsystem
+          setTimeout(() => {
+            if (selfRef.running) {
+              if (selfRef.touchLookEnabled) selfRef.sendCommand("touch_removeall");
+              selfRef.onReady();
+            }
+          }, 250);
+        },
+        onAbort: (reason) => {
+          selfRef.running = false;
+          selfRef.inGame = false;
+          selfRef.onStatus("Dvigatel to‘xtadi");
+          selfRef.onLog(`[Xato] Dvigatel to‘xtadi: ${reason}`);
+          selfRef.onExit({ reason: String(reason || "abort") });
+        },
+        onExit: (code) => {
+          selfRef.running = false;
+          selfRef.inGame = false;
+          selfRef.onStatus("To‘xtatilgan");
+          selfRef.onExit({ code });
+        },
+        locateFile: (p) => filesMap[p] || p,
+        print: (line) => {
+          const msg = String(line);
+          console.log(msg);
+          this.onLog(msg);
+          if (/Spawn Server:|level loaded at|Custom resource propagation complete|Scoring will not start/i.test(msg)) {
+            if (!this.inGame) {
+              this.inGame = true;
+              this.onMapLoaded();
+            }
+          } else if (/Host_EndGame:|disconnected from server|Server shutdown/i.test(msg)) {
+            if (this.inGame) {
+              this.inGame = false;
+              document.exitPointerLock?.();
+              this.onDisconnect();
+            }
+          }
+        },
+        printErr: (line) => {
+          const msg = `[Err] ${String(line)}`;
+          console.log(msg);
+          this.onLog(msg);
+        }
+      });
+    } catch (err) {
+      this.running = false;
+      this.inGame = false;
+      this.onStatus("Xatolik");
+      this.onLog(`[Xato] ${err?.message || err}`);
+      throw err;
+    }
+  }
+
+  sendCommand(cmd) {
+    if (!this.em || !this.running || !cmd.trim()) return;
+    const trimmed = cmd.trim();
+    try {
+      if (typeof this.em.ccall === "function") {
+        this.em.ccall("Cmd_ExecuteString", null, ["string"], [trimmed]);
+      }
+      this.onLog(`> ${trimmed}`);
+      if (/^disconnect\b/i.test(trimmed)) {
+        this.inGame = false;
+        document.exitPointerLock?.();
+        this.onDisconnect();
+      }
+    } catch (err) {
+      this.onLog(`[Buyruq xatosi] ${err?.message || err}`);
+    }
+  }
+
+  /**
+   * Enables Xash3D's native touch-look mode while removing built-in bitmap buttons
+   * so our customizable HTML HUD + gyroscope can rotate the camera without pointer lock.
+   */
+  enableTouchLookMode() {
+    if (!this.running || this.touchLookEnabled) return;
+    this.touchLookEnabled = true;
+    this.sendCommand('touch_config_file "touch.cfg"');
+    this.sendCommand("touch_enable 1");
+    this.sendCommand("touch_removeall");
+    this.sendCommand("touch_in_menu 0");
+    this.sendCommand("touch_nonlinear_look 0");
+    this.sendCommand("touch_yaw 180");
+    this.sendCommand("touch_pitch 135");
+    setTimeout(() => {
+      if (this.running && this.touchLookEnabled) {
+        this.sendCommand("touch_removeall");
+      }
+    }, 200);
+  }
+
+  /**
+   * Disables touch-look mode so desktop mouse aiming or native menu taps work cleanly.
+   */
+  disableTouchLookMode() {
+    if (!this.running || !this.touchLookEnabled) return;
+    this.endLookTouch();
+    this.touchLookEnabled = false;
+    this.sendCommand("touch_enable 0");
+  }
+
+  /**
+   * Cleanly lifts the synthetic virtual touch finger so SDL2 doesn't leave a touch stuck down.
+   */
+  endLookTouch() {
+    if (!this.virtualFinger) return;
+    try {
+      this._dispatchTouch("touchend", this.virtualFinger);
+    } catch {
+      // Ignore
+    }
+    this.virtualFinger = null;
+  }
+
+  /**
+   * Dispatches a synthetic Emscripten-compatible touch event onto the Xash3D canvas.
+   */
+  _dispatchTouch(type, finger) {
+    const touchObj = {
+      identifier: finger.id,
+      clientX: finger.x,
+      clientY: finger.y,
+      pageX: finger.x + window.scrollX,
+      pageY: finger.y + window.scrollY,
+      screenX: finger.x,
+      screenY: finger.y,
+      target: this.canvas
+    };
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    const active = type === "touchend" ? [] : [touchObj];
+    Object.defineProperty(ev, "touches", { value: active });
+    Object.defineProperty(ev, "targetTouches", { value: active });
+    Object.defineProperty(ev, "changedTouches", { value: [touchObj] });
+    this.canvas.dispatchEvent(ev);
+  }
+
+  /**
+   * Sends relative aim movement (dx, dy) to Xash3D via native touch-look (SDL_FINGERMOTION)
+   * when pointer lock is not active (mobile touch-drag and gyroscope), or mousemove if locked.
+   */
+  sendLookDelta(dx, dy) {
+    if (!this.running || !this.canvas) return;
+
+    if (document.pointerLockElement === this.canvas) {
+      const rect = this.canvas.getBoundingClientRect();
+      const cx = Math.round(rect.left + rect.width / 2);
+      const cy = Math.round(rect.top + rect.height / 2);
+      this.canvas.dispatchEvent(
+        new MouseEvent("mousemove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: cx,
+          clientY: cy,
+          screenX: cx,
+          screenY: cy,
+          movementX: dx,
+          movementY: dy
+        })
+      );
+      return;
+    }
+
+    if (!this.touchLookEnabled) {
+      this.enableTouchLookMode();
+    }
+
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const margin = 36;
+
+    if (!this.virtualFinger) {
+      this.virtualFinger = { id: 42, x: cx, y: cy };
+      this._dispatchTouch("touchstart", this.virtualFinger);
+    }
+
+    const nextX = this.virtualFinger.x + dx;
+    const nextY = this.virtualFinger.y + dy;
+
+    // Re-center virtual finger before hitting canvas bounds so 360-degree turning never stops
+    if (
+      nextX < rect.left + margin ||
+      nextX > rect.right - margin ||
+      nextY < rect.top + margin ||
+      nextY > rect.bottom - margin
+    ) {
+      this._dispatchTouch("touchend", this.virtualFinger);
+      this.virtualFinger = { id: 42, x: cx, y: cy };
+      this._dispatchTouch("touchstart", this.virtualFinger);
+      this.virtualFinger.x = cx + dx;
+      this.virtualFinger.y = cy + dy;
+    } else {
+      this.virtualFinger.x = nextX;
+      this.virtualFinger.y = nextY;
+    }
+
+    this._dispatchTouch("touchmove", this.virtualFinger);
+  }
+
+  /**
+   * Applies live anti-lag graphics cvars mid-game without restarting the match.
+   * Uses only verified Xash3D GLES3 cvars that update cleanly without breaking textures.
+   * @param {"ultra" | "fast" | "balanced" | "high" | "pc"} quality
+   */
+  applyLivePerformancePreset(quality) {
+    if (!this.running) return;
+    const { vidScale, anisotropy, minModels, hiModels, lowEnd } = getGraphicsSettingsForQuality(quality);
+    this.sendCommand(`vid_scale "${vidScale}"`);
+    this.sendCommand(`gl_anisotropy "${anisotropy}"`);
+    this.sendCommand(`cl_himodels "${hiModels}"`);
+    this.sendCommand(`cl_minmodels "${minModels}"`);
+    this.sendCommand(`r_dynamic "${lowEnd ? 0 : 1}"`);
+    this.sendCommand(`cl_shadows "${lowEnd ? 0 : 1}"`);
+    this.sendCommand(`mp_decals "${lowEnd ? 0 : 64}"`);
+    this.sendCommand(`r_decals "${lowEnd ? 0 : 64}"`);
+    this.sendCommand(`max_shells "${lowEnd ? 0 : 30}"`);
+    this.sendCommand(`max_smokepuffs "${lowEnd ? 0 : 30}"`);
+    if (quality === "ultra") {
+      this.sendCommand("bot_quota 2");
+      this.sendCommand("cl_showfps 1");
+    }
+  }
+
+  quit() {
+    if (!this.running) return;
+    this.endLookTouch();
+    this.touchLookEnabled = false;
+    this.inGame = false;
+    // Guard against SDL2 audio bug in xash-cs.js where scriptProcessorNode is an AudioBuffer lacking disconnect()
+    try {
+      const spn = this.em?.SDL2?.audio?.scriptProcessorNode;
+      if (spn && typeof spn.disconnect !== "function") {
+        spn.disconnect = () => {};
+      }
+    } catch {
+      // Ignore
+    }
+    this.sendCommand("quit");
+    this.running = false;
+    this.onStatus("To‘xtatilgan");
+  }
+}

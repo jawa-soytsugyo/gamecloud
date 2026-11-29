@@ -1,0 +1,9 @@
+node_modules/
+certs/
+.agents/
+assets/cs16-data.zip
+assets/cs16-mobile.zip
+vendor/cs16-wasm/cs_emscripten_wasm32.so
+*.log
+.DS_Store
+Thumbs.db
