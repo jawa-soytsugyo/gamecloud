@@ -136,13 +136,171 @@ const certKeyPath = path.join(__dirname, "certs", "key.pem");
 const certPemPath = path.join(__dirname, "certs", "cert.pem");
 const hasHttps = fs.existsSync(certKeyPath) && fs.existsSync(certPemPath);
 
-function handleRequest(req, res) {
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    res.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Method Not Allowed");
+const ROOM_TTL_MS = 50000;
+const MAX_ROOMS = 30;
+const ROOM_CODE_RE = /^[A-Z0-9]{4,12}$/;
+const MAP_RE = /^[a-z0-9_-]{2,32}$/i;
+const ROOMS_CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+  "Cache-Control": "no-store"
+};
+
+function getRoomStore() {
+  return (globalThis.__gcRooms ||= new Map());
+}
+
+function pruneExpiredRooms(now) {
+  const store = getRoomStore();
+  for (const [code, room] of store.entries()) {
+    if (!room || now - room.updatedAt > ROOM_TTL_MS) {
+      store.delete(code);
+    }
+  }
+  return store;
+}
+
+function normalizeRoomCode(raw) {
+  const code = String(raw ?? "").trim().toUpperCase();
+  return ROOM_CODE_RE.test(code) ? code : null;
+}
+
+function sanitizeHostName(raw) {
+  const cleaned = String(raw ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .trim()
+    .slice(0, 24);
+  return cleaned || "Host";
+}
+
+function sanitizeMap(raw) {
+  const cleaned = String(raw ?? "")
+    .trim()
+    .replace(/[^a-z0-9_-]/gi, "")
+    .slice(0, 32);
+  return MAP_RE.test(cleaned) ? cleaned : "de_dust2";
+}
+
+function clampPlayerCounts(playersRaw, maxPlayersRaw) {
+  const parsedMax = Number.parseInt(maxPlayersRaw, 10);
+  const maxPlayers = Number.isFinite(parsedMax) ? Math.min(32, Math.max(2, parsedMax)) : 16;
+  const parsedPlayers = Number.parseInt(playersRaw, 10);
+  const players = Number.isFinite(parsedPlayers) ? Math.min(maxPlayers, Math.max(1, parsedPlayers)) : 1;
+  return { players, maxPlayers };
+}
+
+function sendRoomsJson(res, payload, statusCode = 200) {
+  const json = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(json),
+    ...ROOMS_CORS_HEADERS
+  });
+  res.end(json);
+}
+
+function readJsonBody(req, maxBytes = 4096) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        settled = true;
+        reject(new Error("Payload too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+async function handleRoomsApi(req, res, parsedUrl) {
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, ROOMS_CORS_HEADERS);
+    res.end();
     return;
   }
 
+  if (req.method === "GET") {
+    const store = pruneExpiredRooms(Date.now());
+    const rooms = [...store.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_ROOMS);
+    sendRoomsJson(res, { ok: true, edge: false, rooms });
+    return;
+  }
+
+  if (req.method === "POST") {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendRoomsJson(res, { ok: false, error: "Invalid JSON" }, 400);
+      return;
+    }
+
+    const roomCode = normalizeRoomCode(body?.roomCode);
+    if (!roomCode) {
+      sendRoomsJson(res, { ok: false, error: "Invalid roomCode" }, 400);
+      return;
+    }
+
+    const hostName = sanitizeHostName(body?.hostName);
+    const map = sanitizeMap(body?.map);
+    const { players, maxPlayers } = clampPlayerCounts(body?.players, body?.maxPlayers);
+    const room = {
+      roomCode,
+      hostName,
+      map,
+      players,
+      maxPlayers,
+      updatedAt: Date.now()
+    };
+
+    const store = pruneExpiredRooms(room.updatedAt);
+    store.set(roomCode, room);
+    sendRoomsJson(res, { ok: true, room });
+    return;
+  }
+
+  if (req.method === "DELETE") {
+    const code = normalizeRoomCode(parsedUrl.searchParams.get("code"));
+    if (!code) {
+      sendRoomsJson(res, { ok: false, error: "Invalid room code" }, 400);
+      return;
+    }
+    getRoomStore().delete(code);
+    sendRoomsJson(res, { ok: true });
+    return;
+  }
+
+  res.writeHead(405, {
+    Allow: "GET, POST, DELETE, OPTIONS",
+    "Content-Type": "application/json; charset=utf-8",
+    ...ROOMS_CORS_HEADERS
+  });
+  res.end(JSON.stringify({ ok: false, error: "Method Not Allowed" }));
+}
+
+function handleRequest(req, res) {
   let parsedUrl;
   let urlPath;
   try {
@@ -151,6 +309,12 @@ function handleRequest(req, res) {
   } catch {
     res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Bad Request");
+    return;
+  }
+
+  if (urlPath !== "/api/rooms" && req.method !== "GET" && req.method !== "HEAD") {
+    res.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Method Not Allowed");
     return;
   }
 
@@ -176,6 +340,18 @@ function handleRequest(req, res) {
       "Cache-Control": "no-cache"
     });
     res.end(req.method === "HEAD" ? undefined : payload);
+    return;
+  }
+
+  if (urlPath === "/api/rooms") {
+    handleRoomsApi(req, res, parsedUrl).catch((err) => {
+      console.error("[/api/rooms Error]", err);
+      if (!res.headersSent) {
+        sendRoomsJson(res, { ok: false, error: "Internal Server Error" }, 500);
+      } else {
+        res.end();
+      }
+    });
     return;
   }
 

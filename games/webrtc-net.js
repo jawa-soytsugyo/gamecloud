@@ -20,6 +20,9 @@ export const MQTT_BROKERS = [
 ];
 
 const TOPIC_PREFIX = "gamecloud/cs16/mp1";
+const LOBBY_TOPIC_PREFIX = `${TOPIC_PREFIX}/lobby`;
+const LOBBY_HEARTBEAT_INTERVAL_MS = 20000;
+const LOBBY_ROOM_TTL_MS = 65000;
 const HOST_VIRTUAL_IP = [10, 10, 0, 1];
 const HOST_VIRTUAL_IP_STR = "10.10.0.1";
 const HOST_PORT = 27015;
@@ -551,11 +554,27 @@ export class MqttWsClient {
     }
   }
 
-  publish(topic, data) {
+  publish(topic, data, { retain = false } = {}) {
     if (!this.ws || this.ws.readyState !== WS_OPEN) return false;
     const payload = typeof data === "string" ? data : JSON.stringify(data);
     try {
-      this.ws.send(MqttPacketCodec.encodePublish({ topic, payload }));
+      this.ws.send(MqttPacketCodec.encodePublish({ topic, payload, retain }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  clearRetained(topic) {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return false;
+    try {
+      this.ws.send(
+        MqttPacketCodec.encodePublish({
+          topic,
+          payload: new Uint8Array(0),
+          retain: true
+        })
+      );
       return true;
     } catch {
       return false;
@@ -606,6 +625,115 @@ export class GameCloudMultiplayer {
     return `GC${Math.floor(1000 + Math.random() * 9000)}`;
   }
 
+  static async fetchPublicRooms({ timeoutMs = 3000 } = {}) {
+    const parseStamp = (value) => {
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+      if (typeof value === "string" && value.trim()) {
+        const num = Number(value);
+        if (Number.isFinite(num)) return num;
+        const parsed = Date.parse(value);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return 0;
+    };
+
+    const fetchApiRooms = async () => {
+      if (typeof fetch !== "function") return [];
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        const res = await fetch("./api/rooms", {
+          cache: "no-store",
+          signal: controller?.signal
+        });
+        if (!res.ok) return [];
+        const json = await res.json();
+        return Array.isArray(json?.rooms) ? json.rooms : [];
+      } catch {
+        return [];
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const fetchMqttRooms = async () => {
+      const entries = [];
+      const mqtt = new MqttWsClient({
+        onMessage: (topic, payloadOrText) => {
+          if (!topic.startsWith(`${LOBBY_TOPIC_PREFIX}/`)) return;
+          const text = typeof payloadOrText === "string"
+            ? payloadOrText
+            : textDecoder.decode(toUint8Array(payloadOrText));
+          if (!text || !text.trim()) return;
+          try {
+            const entry = JSON.parse(text);
+            if (!entry || typeof entry !== "object") return;
+            const ts = Number(entry.ts ?? entry.updatedAt ?? 0);
+            if (!Number.isFinite(ts) || ts <= 0 || Date.now() - ts >= LOBBY_ROOM_TTL_MS) {
+              return;
+            }
+            const fallbackCode = topic.slice(LOBBY_TOPIC_PREFIX.length + 1);
+            const roomCode = normalizeRoomCode(entry.roomCode || fallbackCode);
+            if (!roomCode) return;
+            entries.push({ ...entry, roomCode, ts });
+          } catch {
+            // Ignore malformed retained lobby JSON
+          }
+        }
+      });
+
+      const deadline = Date.now() + timeoutMs;
+      try {
+        await mqtt.connect(MQTT_BROKERS, { connectTimeoutMs: Math.min(2000, timeoutMs) });
+        const remainingForSub = Math.max(400, deadline - Date.now());
+        await mqtt.subscribe(`${LOBBY_TOPIC_PREFIX}/+`, Math.min(1500, remainingForSub));
+        const waitMs = Math.max(0, Math.min(1400, deadline - Date.now()));
+        if (waitMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+        }
+      } catch {
+        // Fallback silently if all MQTT brokers are unreachable
+      } finally {
+        mqtt.close();
+      }
+      return entries;
+    };
+
+    const [apiRooms, mqttRooms] = await Promise.all([fetchApiRooms(), fetchMqttRooms()]);
+    const merged = new Map();
+
+    for (const entry of [...apiRooms, ...mqttRooms]) {
+      if (!entry || typeof entry !== "object") continue;
+      const roomCode = normalizeRoomCode(entry.roomCode);
+      if (!roomCode) continue;
+
+      const stamp = Math.max(parseStamp(entry.updatedAt), parseStamp(entry.ts));
+      const normalized = {
+        roomCode,
+        hostName: String(entry.hostName || "Host").slice(0, 32),
+        map: String(entry.map || "de_dust2"),
+        players: Math.max(1, Number(entry.players) || 1),
+        maxPlayers: Math.max(1, Number(entry.maxPlayers) || 16),
+        _stamp: stamp
+      };
+
+      const existing = merged.get(roomCode);
+      if (!existing || normalized._stamp > existing._stamp) {
+        merged.set(roomCode, normalized);
+      }
+    }
+
+    return Array.from(merged.values())
+      .sort((a, b) => b._stamp - a._stamp)
+      .map(({ roomCode, hostName, map, players, maxPlayers }) => ({
+        roomCode,
+        hostName,
+        map,
+        players,
+        maxPlayers
+      }));
+  }
+
   constructor(opts = {}) {
     this.onStatus = opts.onStatus || (() => {});
     this.onPeerCountChange = opts.onPeerCountChange || (() => {});
@@ -627,6 +755,8 @@ export class GameCloudMultiplayer {
     this.roomCode = null;
     this.map = "de_dust2";
     this.hostName = "Host";
+    this.isPublic = false;
+    this.maxPlayers = 16;
     this.clientId = `c_${randomId(10)}`;
     this.maxPeers = MAX_PEERS;
 
@@ -651,6 +781,7 @@ export class GameCloudMultiplayer {
     // Signaling & timers
     this.mqtt = null;
     this._keepaliveTimer = null;
+    this._lobbyHeartbeatTimer = null;
     this._hostReconnectTimer = null;
     this._clientReconnectTimer = null;
     this._destroyed = false;
@@ -1013,6 +1144,9 @@ export class GameCloudMultiplayer {
     if (count !== this._lastPeerCount) {
       this._lastPeerCount = count;
       this.onPeerCountChange(count);
+      if (this.role === "host" && this.isPublic && !this._destroyed) {
+        this._publishLobbyPresence();
+      }
     }
   }
 
@@ -1174,6 +1308,42 @@ export class GameCloudMultiplayer {
     return this.role === "client" ? Boolean(this.hostServerReady) : true;
   }
 
+  _publishLobbyPresence() {
+    if (this._destroyed || this.role !== "host" || !this.isPublic || !this.roomCode) return;
+    const payload = {
+      roomCode: this.roomCode,
+      hostName: this.hostName,
+      map: this.map,
+      players: 1 + this.getPeerCount(),
+      maxPlayers: this.maxPlayers,
+      ts: Date.now()
+    };
+    this.mqtt?.publish(`${LOBBY_TOPIC_PREFIX}/${this.roomCode}`, payload, { retain: true });
+    if (typeof fetch === "function") {
+      fetch("./api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }).catch(() => {});
+    }
+  }
+
+  _startLobbyHeartbeat() {
+    this._stopLobbyHeartbeat();
+    if (this._destroyed || this.role !== "host" || !this.isPublic) return;
+    this._publishLobbyPresence();
+    this._lobbyHeartbeatTimer = setInterval(() => {
+      this._publishLobbyPresence();
+    }, LOBBY_HEARTBEAT_INTERVAL_MS);
+  }
+
+  _stopLobbyHeartbeat() {
+    if (this._lobbyHeartbeatTimer) {
+      clearInterval(this._lobbyHeartbeatTimer);
+      this._lobbyHeartbeatTimer = null;
+    }
+  }
+
   _scheduleHostMqttReconnect(prefix, toHostTopic) {
     if (this._destroyed || this.role !== "host" || this._hostReconnectTimer) return;
     this._hostReconnectTimer = setTimeout(async () => {
@@ -1196,6 +1366,9 @@ export class GameCloudMultiplayer {
         });
         if (this.serverReady) {
           this.markServerReady();
+        }
+        if (this.isPublic) {
+          this._publishLobbyPresence();
         }
         this.onStatus(`Xona tayyor: ${this.roomCode}`);
       } catch {
@@ -1228,7 +1401,7 @@ export class GameCloudMultiplayer {
     this._pushRelayFrame(rawU8, [10, 10, 0, peerId], CLIENT_PORT);
   }
 
-  async hostRoom({ roomCode, map = "de_dust2", hostName = "Host" } = {}) {
+  async hostRoom({ roomCode, map = "de_dust2", hostName = "Host", isPublic = true, maxPlayers = 16 } = {}) {
     if (this._destroyed) throw new Error("GameCloudMultiplayer yopilgan.");
     const code = normalizeRoomCode(roomCode || GameCloudMultiplayer.generateRoomCode());
     if (!code) throw new Error("Xona kodi noto'g'ri.");
@@ -1237,6 +1410,10 @@ export class GameCloudMultiplayer {
     this.roomCode = code;
     this.map = map || "de_dust2";
     this.hostName = hostName || "Host";
+    this.isPublic = Boolean(isPublic);
+    this.maxPlayers = Number.isFinite(Number(maxPlayers)) && Number(maxPlayers) > 0
+      ? Math.floor(Number(maxPlayers))
+      : 16;
     this.serverReady = false;
     this._knownClientIds.clear();
 
@@ -1281,6 +1458,9 @@ export class GameCloudMultiplayer {
         hostName: this.hostName,
         serverReady: this.serverReady
       });
+      if (this.isPublic) {
+        this._startLobbyHeartbeat();
+      }
       this.onStatus(`Xona tayyor: ${code}`);
       return { roomCode: code };
     } catch (err) {
@@ -2078,6 +2258,7 @@ export class GameCloudMultiplayer {
     this._destroyed = true;
 
     this._stopKeepalive();
+    this._stopLobbyHeartbeat();
     if (this._relayFlushTimer) {
       clearTimeout(this._relayFlushTimer);
       this._relayFlushTimer = null;
@@ -2095,6 +2276,16 @@ export class GameCloudMultiplayer {
     }
     this._clientSignalListeners.clear();
     this._knownClientIds.clear();
+
+    if (this.role === "host" && this.isPublic && this.roomCode) {
+      this.mqtt?.clearRetained(`${LOBBY_TOPIC_PREFIX}/${this.roomCode}`);
+      if (typeof fetch === "function") {
+        fetch(`./api/rooms?code=${encodeURIComponent(this.roomCode)}`, {
+          method: "DELETE",
+          keepalive: true
+        }).catch(() => {});
+      }
+    }
 
     if (this.mqtt) {
       this.mqtt.close();
@@ -2147,6 +2338,7 @@ export class GameCloudMultiplayer {
     this.assignedPeerId = null;
     this.relayTopicH2C = null;
     this.relayTopicC2H = null;
+    this.isPublic = false;
     this.role = "none";
     this._notifyPeerCount();
   }

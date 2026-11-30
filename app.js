@@ -1,7 +1,7 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
 import { XashLauncher } from "./games/xash-launcher.js?v=mp8";
 import { MobileControlsManager } from "./games/mobile-controls.js?v=gyro6";
-import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=mp8";
+import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=cf9";
 
 const BASE_PACK = {
   id: "cs16:base-v1",
@@ -131,6 +131,7 @@ let activeMp = null;
 let activeRoomCode = "";
 let manualHostReady = false;
 let manualJoinInfo = null;
+let publicRoomsReqSeq = 0;
 
 const isMobileDevice =
   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
@@ -221,7 +222,10 @@ const mpHostBox = document.getElementById("mpHostBox");
 const mpJoinBox = document.getElementById("mpJoinBox");
 const mpRoomCodeBadge = document.getElementById("mpRoomCodeBadge");
 const mpCopyLinkBtn = document.getElementById("mpCopyLinkBtn");
+const mpPublicToggle = document.getElementById("mpPublicToggle");
 const mpJoinCodeInput = document.getElementById("mpJoinCodeInput");
+const mpRefreshRoomsBtn = document.getElementById("mpRefreshRoomsBtn");
+const mpPublicRoomsList = document.getElementById("mpPublicRoomsList");
 const mpStatusText = document.getElementById("mpStatusText");
 const mpCreateOfferBtn = document.getElementById("mpCreateOfferBtn");
 const mpManualOfferOut = document.getElementById("mpManualOfferOut");
@@ -351,6 +355,11 @@ function setLaunchControlsDisabled(disabled) {
     t.disabled = disabled;
   });
   mpJoinCodeInput.disabled = disabled;
+  if (mpPublicToggle) mpPublicToggle.disabled = disabled;
+  if (mpRefreshRoomsBtn) mpRefreshRoomsBtn.disabled = disabled;
+  mpPublicRoomsList?.querySelectorAll(".mp-room-join-btn").forEach((btn) => {
+    btn.disabled = disabled;
+  });
   mpCreateOfferBtn.disabled = disabled;
   mpApplyAnswerBtn.disabled = disabled;
   mpAcceptOfferBtn.disabled = disabled;
@@ -473,6 +482,88 @@ function createMpInstance() {
   });
 }
 
+function setRoomsListMessage(text) {
+  if (!mpPublicRoomsList) return;
+  const msg = document.createElement("span");
+  msg.className = "small-muted";
+  msg.textContent = text;
+  mpPublicRoomsList.replaceChildren(msg);
+}
+
+/**
+ * Fetch and safely render the list of public multiplayer rooms.
+ */
+async function refreshPublicRooms() {
+  if (!mpPublicRoomsList) return;
+  const reqSeq = ++publicRoomsReqSeq;
+  if (mpRefreshRoomsBtn) mpRefreshRoomsBtn.disabled = true;
+  setRoomsListMessage("Xonalar qidirilmoqda...");
+
+  try {
+    const rooms = await GameCloudMultiplayer.fetchPublicRooms({ timeoutMs: 3000 });
+    if (reqSeq !== publicRoomsReqSeq) return;
+
+    if (!Array.isArray(rooms) || rooms.length === 0) {
+      setRoomsListMessage("Hozircha ochiq xonalar yo‘q.");
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const room of rooms) {
+      const code = String(room?.roomCode || "").trim().toUpperCase();
+      if (!code) continue;
+
+      const item = document.createElement("div");
+      item.className = "mp-room-item";
+
+      const info = document.createElement("div");
+      info.className = "mp-room-info";
+
+      const codeEl = document.createElement("span");
+      codeEl.className = "mp-room-code";
+      codeEl.textContent = code;
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "mp-room-meta";
+      const hostName = String(room?.hostName || "Host").trim() || "Host";
+      const mapName = String(room?.map || "de_dust2").trim() || "de_dust2";
+      const players = Number.isFinite(Number(room?.players)) ? Number(room.players) : 1;
+      const maxPlayers = Number.isFinite(Number(room?.maxPlayers)) ? Number(room.maxPlayers) : 16;
+      metaEl.textContent = `${hostName} • ${mapName} (${players}/${maxPlayers})`;
+
+      info.append(codeEl, metaEl);
+
+      const joinBtn = document.createElement("button");
+      joinBtn.type = "button";
+      joinBtn.className = "btn btn-primary btn-xs mp-room-join-btn";
+      joinBtn.textContent = "Kirish";
+      joinBtn.disabled = isLaunching;
+      joinBtn.addEventListener("click", () => {
+        if (isLaunching) return;
+        mpJoinCodeInput.value = code;
+        mpStatusText.textContent = `Xona kodi: ${code}. Ulanilmoqda...`;
+        startRealCs16();
+      });
+
+      item.append(info, joinBtn);
+      fragment.appendChild(item);
+    }
+
+    if (!fragment.childNodes.length) {
+      setRoomsListMessage("Hozircha ochiq xonalar yo‘q.");
+      return;
+    }
+    mpPublicRoomsList.replaceChildren(fragment);
+  } catch {
+    if (reqSeq !== publicRoomsReqSeq) return;
+    setRoomsListMessage("Xonalarni yuklab bo‘lmadi.");
+  } finally {
+    if (reqSeq === publicRoomsReqSeq && mpRefreshRoomsBtn) {
+      mpRefreshRoomsBtn.disabled = isLaunching;
+    }
+  }
+}
+
 function setMpMode(mode) {
   const next = mode === "host" || mode === "join" ? mode : "solo";
   if (mpMode !== next && !hasBootedEngine && !isLaunching) {
@@ -496,6 +587,7 @@ function setMpMode(mode) {
     mpStatusText.textContent = code
       ? `Xona kodi: ${code}. Boshlash tugmasini bosing.`
       : "Do‘stingiz bergan xona kodini kiriting.";
+    refreshPublicRooms();
   } else {
     mpStatusText.textContent = "";
   }
@@ -1041,7 +1133,8 @@ async function startRealCs16() {
         const hosted = await mp.hostRoom({
           roomCode: hostRoomCode,
           map: chosenMap,
-          hostName: chosenName.trim() || "GameCloud"
+          hostName: chosenName.trim() || "GameCloud",
+          isPublic: Boolean(mpPublicToggle?.checked)
         });
         hostRoomCode = hosted?.roomCode || hostRoomCode;
         activeRoomCode = hostRoomCode;
@@ -1435,6 +1528,11 @@ mpModeTabs.forEach((tab) => {
 
 mpCopyLinkBtn.addEventListener("click", () => {
   copyInviteLink(mpCopyLinkBtn, hostRoomCode);
+});
+
+mpRefreshRoomsBtn?.addEventListener("click", () => {
+  if (isLaunching) return;
+  refreshPublicRooms();
 });
 
 drawerCopyInviteBtn.addEventListener("click", () => {

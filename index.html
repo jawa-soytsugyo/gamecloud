@@ -9,7 +9,7 @@
   <title>GameCloud — Brauzer O‘yin Platformasi</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='14' fill='%2308101f'%3EGC%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=mp7" />
+  <link rel="stylesheet" href="style.css?v=cf9" />
 </head>
 <body>
   <header class="topbar">
@@ -330,6 +330,7 @@
                       <span class="mp-label">Xona kodi: <strong class="mp-code-pill" id="mpRoomCodeBadge">GC----</strong></span>
                       <button class="btn btn-primary btn-sm" id="mpCopyLinkBtn" type="button">Havolani nusxalash</button>
                     </div>
+                    <label class="mp-public-check"><input type="checkbox" id="mpPublicToggle" checked /> 🌍 Ochiq xona (ro‘yxatda ko‘rinsin)</label>
                     <details class="mp-manual-details" id="mpHostManualDetails">
                       <summary>Qo‘lda kod orqali ulash</summary>
                       <div class="mp-manual-body">
@@ -349,6 +350,15 @@
                     <div class="mp-row">
                       <label class="mp-label" for="mpJoinCodeInput">Xona kodi:</label>
                       <input type="text" class="mp-code-input" id="mpJoinCodeInput" maxlength="12" placeholder="Masalan: GC4829" autocomplete="off" />
+                    </div>
+                    <div class="mp-rooms-wrap" id="mpPublicRoomsWrap">
+                      <div class="mp-rooms-head">
+                        <span>🌍 Ochiq xonalar</span>
+                        <button class="btn btn-ghost btn-xs" id="mpRefreshRoomsBtn" type="button">↻ Yangilash</button>
+                      </div>
+                      <div class="mp-rooms-list" id="mpPublicRoomsList">
+                        <span class="small-muted">Xonalar qidirilmoqda...</span>
+                      </div>
                     </div>
                     <details class="mp-manual-details" id="mpJoinManualDetails">
                       <summary>Qo‘lda kod orqali ulash</summary>
@@ -484,6 +494,6 @@
   </div>
 
   <script src="./vendor/cs16-wasm/xash-cs.js?v=mp7"></script>
-  <script type="module" src="app.js?v=mp8"></script>
+  <script type="module" src="app.js?v=cf9"></script>
 </body>
 </html>
