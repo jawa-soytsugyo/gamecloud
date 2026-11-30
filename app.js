@@ -1,7 +1,7 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
-import { XashLauncher } from "./games/xash-launcher.js?v=mp7";
+import { XashLauncher } from "./games/xash-launcher.js?v=mp8";
 import { MobileControlsManager } from "./games/mobile-controls.js?v=gyro6";
-import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=mp7";
+import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=mp8";
 
 const BASE_PACK = {
   id: "cs16:base-v1",
@@ -458,8 +458,11 @@ function createMpInstance() {
         appendConsoleLog(`[MP] Xona xaritasi: ${meta.map}`);
       }
     },
-    onConnected: () => {
-      mpStatusText.textContent = "P2P aloqa ulandi!";
+    onConnected: (info) => {
+      mpStatusText.textContent =
+        info?.transport === "relay"
+          ? "Relay orqali ulandi (NAT aylanib o‘tildi)"
+          : "P2P aloqa ulandi!";
       updateMpDrawerInfo(activeRoomCode, activeMp?.getPeerCount?.() ?? 1);
     },
     onError: (err) => {
@@ -840,6 +843,13 @@ function ensureXashLauncher() {
         xashCanvasWrap.classList.add("game-running");
         if (activeMp) {
           updateMpDrawerInfo(activeRoomCode, activeMp.getPeerCount());
+          if (mpMode === "host" && startMapSelect.value !== "menu") {
+            setTimeout(() => {
+              if (activeMp && mpMode === "host" && xashLauncher?.running) {
+                activeMp.markServerReady?.();
+              }
+            }, 1500);
+          }
         }
         if (currentMode === "mobile") {
           const startedInMenu = startMapSelect.value === "menu";
@@ -853,6 +863,9 @@ function ensureXashLauncher() {
         }
       },
       onMapLoaded: () => {
+        if (activeMp && mpMode === "host") {
+          activeMp.markServerReady?.();
+        }
         if (currentMode === "mobile") {
           setMobileHudEnabled(true);
           setNumpadVisible(true);
@@ -1011,6 +1024,8 @@ async function startRealCs16() {
     let multiplayerNet = null;
     let multiplayerRole = "solo";
     let connectAddress;
+    let joinRoomCode = "";
+    let isManualJoin = false;
 
     if (launchMpMode === "host") {
       multiplayerRole = "host";
@@ -1037,36 +1052,43 @@ async function startRealCs16() {
       updateMpDrawerInfo(hostRoomCode, multiplayerNet.getPeerCount());
     } else if (launchMpMode === "join") {
       multiplayerRole = "client";
-      let joinInfo = null;
       if (manualJoinInfo && activeMp) {
+        isManualJoin = true;
         multiplayerNet = activeMp;
-        joinInfo = manualJoinInfo;
+        const joinInfo = manualJoinInfo;
+        chosenMap = joinInfo?.map || "de_dust2";
+        if (Array.from(startMapSelect.options).some((o) => o.value === chosenMap)) {
+          startMapSelect.value = chosenMap;
+        }
+        connectAddress = `${joinInfo?.hostIp || "10.10.0.1"}:${joinInfo?.hostPort || 27015}`;
+        updateMpDrawerInfo(activeRoomCode, multiplayerNet.getPeerCount());
       } else {
         const code = mpJoinCodeInput.value.trim().toUpperCase();
         if (!code) {
           throw new Error("Xona kodini kiriting (masalan: GC4829)");
         }
+        joinRoomCode = code;
         destroyActiveMp();
         const mp = createMpInstance();
         activeMp = mp;
         activeRoomCode = code;
-        launchStatusText.textContent = `Xonaga ulanilmoqda (${code})...`;
-        logStage(`mp joinRoom start (${code})`);
-        joinInfo = await mp.joinRoom({
+        multiplayerNet = mp;
+        launchStatusText.textContent = `Xona qidirilmoqda (${code})...`;
+        logStage(`mp peekRoom start (${code})`);
+        const peek = await mp.peekRoom({
           roomCode: code,
           playerName: chosenName.trim() || "GameCloud",
-          timeoutMs: 20000
+          timeoutMs: 14000
         });
-        multiplayerNet = mp;
-        logStage(`mp joinRoom ready (${code}, map=${joinInfo?.map})`);
+        // Match client map to host BEFORE pack selection & unpackPacksByIds (essential in Low-RAM mode)
+        chosenMap = peek?.map || "de_dust2";
+        if (Array.from(startMapSelect.options).some((o) => o.value === chosenMap)) {
+          startMapSelect.value = chosenMap;
+        }
+        launchStatusText.textContent = `Xona topildi (${peek?.hostName || "Host"} • ${chosenMap}), fayllar tayyorlanmoqda...`;
+        logStage(`mp peekRoom ready (${code}, map=${chosenMap})`);
+        updateMpDrawerInfo(activeRoomCode, multiplayerNet.getPeerCount());
       }
-      // Match client map to host BEFORE pack selection & unpackPacksByIds (essential in Low-RAM mode)
-      chosenMap = joinInfo?.map || "de_dust2";
-      if (Array.from(startMapSelect.options).some((o) => o.value === chosenMap)) {
-        startMapSelect.value = chosenMap;
-      }
-      connectAddress = `${joinInfo?.hostIp || "127.0.0.1"}:${joinInfo?.hostPort || 27015}`;
-      updateMpDrawerInfo(activeRoomCode, multiplayerNet.getPeerCount());
     } else {
       destroyActiveMp();
     }
@@ -1090,9 +1112,8 @@ async function startRealCs16() {
     }
 
     const existingIds = new Set(allMetas.map((m) => m.id));
-    // Only require PC_EXTRA_PACK download when user chooses an extra map or full menu on PC
-    const needsExtraPack =
-      !isMob && (chosenMap === "menu" || EXTRA_ONLY_MAPS.has(chosenMap));
+    // Require PC_EXTRA_PACK whenever an extra-only map is selected (on PC or mobile join) or full menu on PC
+    const needsExtraPack = EXTRA_ONLY_MAPS.has(chosenMap) || (!isMob && chosenMap === "menu");
     const requiredForLaunch = needsExtraPack
       ? [...cfg.requiredPacks, PC_EXTRA_PACK]
       : [...cfg.requiredPacks];
@@ -1190,6 +1211,22 @@ async function startRealCs16() {
 
     if (abortCtrl.signal.aborted) {
       throw new DOMException("Bekor qilindi", "AbortError");
+    }
+
+    if (launchMpMode === "join" && !isManualJoin && multiplayerNet) {
+      launchStatusText.textContent = `Host bilan aloqa o‘rnatilmoqda (${joinRoomCode})...`;
+      logStage(`mp connectToHost start (${joinRoomCode})`);
+      const joinInfo = await multiplayerNet.connectToHost({
+        roomCode: joinRoomCode,
+        playerName: chosenName.trim() || "GameCloud",
+        timeoutMs: 18000
+      });
+      connectAddress = `${joinInfo?.hostIp || "10.10.0.1"}:${joinInfo?.hostPort || 27015}`;
+      updateMpDrawerInfo(activeRoomCode, multiplayerNet.getPeerCount());
+      logStage(`mp connectToHost ready (${joinRoomCode}, ${joinInfo?.transport || "p2p"})`);
+      if (abortCtrl.signal.aborted) {
+        throw new DOMException("Bekor qilindi", "AbortError");
+      }
     }
 
     launchStatusText.textContent = isMob

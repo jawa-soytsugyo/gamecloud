@@ -200,6 +200,7 @@ export class XashLauncher {
     this.virtualFinger = null;
     this.audioContext = null;
     this.multiplayerNet = null;
+    this._connectTimer = null;
     this._cursorObserver = null;
     this._resizeObserver = null;
     this._lastCursor = null;
@@ -329,6 +330,7 @@ export class XashLauncher {
     } = config;
     this.audioContext = audioContext;
     this.multiplayerNet = multiplayerNet;
+    this._clearClientConnectLoop();
 
     if (!unpacked || unpacked.files.size === 0 || !unpacked.hasCstrike || !unpacked.hasValve) {
       this.onStatus("Fayllar yetarli emas");
@@ -598,6 +600,7 @@ export class XashLauncher {
       this.hasBooted = true;
       this.inGame = false;
       this._lastCursor = null;
+      this._lastNetRecvMs = 0;
 
       this.em = await window.Xash3D({
         arguments: args,
@@ -608,7 +611,11 @@ export class XashLauncher {
         ...(preloadedSDL2 ? { SDL2: preloadedSDL2 } : {}),
         ...(multiplayerNet
           ? {
-              recvfrom: (...a) => multiplayerNet.recvfrom(...a),
+              recvfrom: (...a) => {
+                const ret = multiplayerNet.recvfrom(...a);
+                if (ret >= 0) selfRef._lastNetRecvMs = Date.now();
+                return ret;
+              },
               sendto: (...a) => multiplayerNet.sendto(...a)
             }
           : {}),
@@ -709,17 +716,13 @@ export class XashLauncher {
               }
               selfRef.onReady();
               if (multiplayerRole === "client" && connectAddress) {
-                selfRef.sendCommand(`connect ${connectAddress}`);
-                setTimeout(() => {
-                  if (selfRef.running && !selfRef.inGame) {
-                    selfRef.sendCommand(`connect ${connectAddress}`);
-                  }
-                }, 2000);
+                selfRef._startClientConnectLoop(connectAddress);
               }
             }
           }, 300);
         },
         onAbort: (reason) => {
+          selfRef._clearClientConnectLoop();
           selfRef.running = false;
           selfRef.inGame = false;
           selfRef.onStatus("Dvigatel to‘xtadi");
@@ -727,6 +730,7 @@ export class XashLauncher {
           selfRef.onExit({ reason: String(reason || "abort") });
         },
         onExit: (code) => {
+          selfRef._clearClientConnectLoop();
           selfRef.running = false;
           selfRef.inGame = false;
           selfRef.onStatus("To‘xtatilgan");
@@ -739,6 +743,8 @@ export class XashLauncher {
           if (/Spawn Server:|level loaded at|Custom resource propagation complete|Scoring will not start|R_GenerateVBO:|overviews\//i.test(msg)) {
             if (!this.inGame) {
               this.inGame = true;
+              this._clearClientConnectLoop();
+              this.onStatus("Ishlamoqda");
               this._updateCanvasMetrics();
               if (this.touchLookEnabled) {
                 this._installInvisibleLookZone();
@@ -760,12 +766,71 @@ export class XashLauncher {
         }
       });
     } catch (err) {
+      this._clearClientConnectLoop();
       this.running = false;
       this.inGame = false;
       this.onStatus("Xatolik");
       this.onLog(`[Xato] ${err?.message || err}`);
       throw err;
     }
+  }
+
+  _clearClientConnectLoop() {
+    if (this._connectTimer) {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
+    }
+  }
+
+  _startClientConnectLoop(connectAddress) {
+    this._clearClientConnectLoop();
+    if (!connectAddress || !this.running || this.inGame) return;
+
+    const maxWaitMs = 10000;
+    const waitIntervalMs = 500;
+    const retryIntervalMs = 4500;
+    const activeGraceMs = 8000;
+    const maxAttempts = 8;
+    const waitStart = Date.now();
+    let attempt = 0;
+    let attemptStartMs = 0;
+
+    const runAttempt = () => {
+      this._connectTimer = null;
+      if (!this.running || this.inGame) return;
+      // Avoid interrupting an active GoldSrc handshake/download while packets are arriving from Host
+      if (
+        attempt >= 1 &&
+        this._lastNetRecvMs > attemptStartMs &&
+        Date.now() - this._lastNetRecvMs < activeGraceMs
+      ) {
+        this.onStatus("Server ma’lumotlari yuklanmoqda...");
+        this._connectTimer = setTimeout(runAttempt, 1500);
+        return;
+      }
+      if (attempt >= maxAttempts) {
+        this.onStatus("Ulanib bo‘lmadi — qayta urinib ko‘ring");
+        return;
+      }
+      attempt += 1;
+      attemptStartMs = Date.now();
+      this.onStatus(`Hostga ulanilmoqda (${attempt}/${maxAttempts})...`);
+      this.sendCommand(`connect ${connectAddress}`);
+      this._connectTimer = setTimeout(runAttempt, retryIntervalMs);
+    };
+
+    const waitForHost = () => {
+      this._connectTimer = null;
+      if (!this.running || this.inGame) return;
+      if (this.multiplayerNet?.isServerReady?.() === false && Date.now() - waitStart < maxWaitMs) {
+        this.onStatus("Host xaritani yuklamoqda...");
+        this._connectTimer = setTimeout(waitForHost, waitIntervalMs);
+        return;
+      }
+      runAttempt();
+    };
+
+    waitForHost();
   }
 
   sendCommand(cmd, quiet = false) {
@@ -1007,6 +1072,7 @@ export class XashLauncher {
   }
 
   quit() {
+    this._clearClientConnectLoop();
     if (!this.running) return;
     this.endLookTouch();
     this.touchLookEnabled = false;

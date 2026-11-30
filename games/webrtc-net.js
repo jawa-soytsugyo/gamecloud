@@ -9,6 +9,8 @@ export const ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
   { urls: "stun:stun2.l.google.com:19302" },
+  { urls: "stun:stun3.l.google.com:19302" },
+  { urls: "stun:stun4.l.google.com:19302" },
   { urls: "stun:stun.cloudflare.com:3478" }
 ];
 
@@ -26,7 +28,12 @@ const MAX_PEERS = 15;
 const MAX_PEER_SLOT = 32;
 const MAX_PACKETS = 256;
 const PING_INTERVAL_MS = 25000;
+const KEEPALIVE_INTERVAL_MS = 10000;
+const RELAY_FALLBACK_MS = 5000;
+const RECONNECT_DELAY_MS = 2000;
 const EAGAIN_ERRNO = 6; // WASI/Emscripten EAGAIN & EWOULDBLOCK in xash-cs.js
+const KEEPALIVE_PACKET = new Uint8Array([0]);
+const WS_OPEN = typeof WebSocket !== "undefined" ? WebSocket.OPEN : 1;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -311,9 +318,9 @@ export const MqttPacketCodec = {
 };
 
 /**
- * Lightweight MQTT v3.1.1 over WebSocket signaling transport with broker auto-failover.
+ * Lightweight MQTT v3.1.1 over WebSocket signaling & binary relay transport with broker auto-failover.
  */
-class MqttWsClient {
+export class MqttWsClient {
   constructor({ onMessage, onClose, onError } = {}) {
     this.onMessage = onMessage || (() => {});
     this.onClose = onClose || (() => {});
@@ -322,14 +329,24 @@ class MqttWsClient {
     this.rxBuf = new Uint8Array(0);
     this.nextPacketId = 1;
     this.pendingSubAcks = new Map();
+    this.subscribedTopics = new Set();
     this.pingTimer = null;
     this.brokerUrl = null;
     this.closed = false;
   }
 
+  isConnected() {
+    return Boolean(!this.closed && this.ws && this.ws.readyState === WS_OPEN);
+  }
+
   async connect(brokers = MQTT_BROKERS, { connectTimeoutMs = 5000 } = {}) {
+    // Prefer previously working broker on reconnect, then fail over to others
+    const orderedBrokers = this.brokerUrl && brokers.includes(this.brokerUrl)
+      ? [this.brokerUrl, ...brokers.filter((b) => b !== this.brokerUrl)]
+      : brokers;
+
     let lastError = null;
-    for (const url of brokers) {
+    for (const url of orderedBrokers) {
       if (this.closed) throw new Error("Signaling closed");
       try {
         await this._connectSingle(url, connectTimeoutMs);
@@ -342,6 +359,14 @@ class MqttWsClient {
     throw lastError || new Error("Barcha MQTT signal serverlariga ulanib bo'lmadi.");
   }
 
+  _rejectPendingSubAcks(reason) {
+    for (const pending of this.pendingSubAcks.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(reason));
+    }
+    this.pendingSubAcks.clear();
+  }
+
   _connectSingle(url, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (typeof WebSocket !== "function") {
@@ -349,6 +374,7 @@ class MqttWsClient {
         return;
       }
 
+      this.rxBuf = new Uint8Array(0);
       let settled = false;
       let timer = null;
       const ws = new WebSocket(url, "mqtt");
@@ -398,6 +424,8 @@ class MqttWsClient {
         } else if (this.ws === ws) {
           this._stopPing();
           this.ws = null;
+          this.rxBuf = new Uint8Array(0);
+          this._rejectPendingSubAcks("MQTT disconnected");
           if (!this.closed) {
             this.onClose();
           }
@@ -451,11 +479,16 @@ class MqttWsClient {
               }
             }
           } else if (pkt.type === "publish") {
-            if (pkt.qos === 1 && pkt.packetId != null && this.ws?.readyState === WebSocket.OPEN) {
+            if (pkt.qos === 1 && pkt.packetId != null && this.ws?.readyState === WS_OPEN) {
               this.ws.send(MqttPacketCodec.encodePubAck(pkt.packetId));
             }
-            this.onMessage(pkt.topic, textDecoder.decode(pkt.payload));
-          } else if (pkt.type === "pingreq" && this.ws?.readyState === WebSocket.OPEN) {
+            // NEVER run TextDecoder on binary UDP relay topics (GoldSrc packets start with 0xFF 0xFF 0xFF 0xFF)
+            if (pkt.topic.includes("/p/")) {
+              this.onMessage(pkt.topic, pkt.payload, pkt.payload);
+            } else {
+              this.onMessage(pkt.topic, textDecoder.decode(pkt.payload), pkt.payload);
+            }
+          } else if (pkt.type === "pingreq" && this.ws?.readyState === WS_OPEN) {
             this.ws.send(MqttPacketCodec.encodePingResp());
           }
         }
@@ -466,7 +499,7 @@ class MqttWsClient {
   _startPing() {
     this._stopPing();
     this.pingTimer = setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (this.ws && this.ws.readyState === WS_OPEN) {
         try {
           this.ws.send(MqttPacketCodec.encodePingReq());
         } catch {
@@ -484,9 +517,10 @@ class MqttWsClient {
   }
 
   subscribe(topic, timeoutMs = 5000) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) {
       return Promise.reject(new Error("MQTT ulanmagan."));
     }
+    this.subscribedTopics.add(topic);
     const packetId = this.nextPacketId;
     this.nextPacketId = this.nextPacketId >= 0xffff ? 1 : this.nextPacketId + 1;
 
@@ -506,24 +540,47 @@ class MqttWsClient {
     });
   }
 
+  async resubscribeAll() {
+    for (const topic of this.subscribedTopics) {
+      if (this.closed || !this.isConnected()) break;
+      try {
+        await this.subscribe(topic);
+      } catch {
+        // Best-effort re-subscribe
+      }
+    }
+  }
+
   publish(topic, data) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return false;
     const payload = typeof data === "string" ? data : JSON.stringify(data);
-    this.ws.send(MqttPacketCodec.encodePublish({ topic, payload }));
-    return true;
+    try {
+      this.ws.send(MqttPacketCodec.encodePublish({ topic, payload }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  publishBinary(topic, u8) {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return false;
+    const payload = toUint8Array(u8);
+    try {
+      this.ws.send(MqttPacketCodec.encodePublish({ topic, payload }));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   close() {
     this.closed = true;
     this._stopPing();
-    for (const pending of this.pendingSubAcks.values()) {
-      clearTimeout(pending.timer);
-      pending.reject(new Error("MQTT closed"));
-    }
-    this.pendingSubAcks.clear();
+    this._rejectPendingSubAcks("MQTT closed");
+    this.subscribedTopics.clear();
     if (this.ws) {
       try {
-        if (this.ws.readyState === WebSocket.OPEN) {
+        if (this.ws.readyState === WS_OPEN) {
           this.ws.send(MqttPacketCodec.encodeDisconnect());
         }
         this.ws.close();
@@ -576,15 +633,26 @@ export class GameCloudMultiplayer {
     // Host state
     this.peersById = new Map();
     this.peersByClientId = new Map();
+    this.serverReady = false;
+    this._knownClientIds = new Set();
 
     // Client state
     this.hostPc = null;
     this.hostChannel = null;
     this.hostPendingIce = [];
     this.hostRemoteDescSet = false;
+    this.assignedPeerId = null;
+    this.hostServerReady = false;
+    this.relayActive = false;
+    this.relayTopicH2C = null;
+    this.relayTopicC2H = null;
+    this._clientSignalListeners = new Set();
 
-    // Signaling state
+    // Signaling & timers
     this.mqtt = null;
+    this._keepaliveTimer = null;
+    this._hostReconnectTimer = null;
+    this._clientReconnectTimer = null;
     this._destroyed = false;
     this._lastPeerCount = 0;
   }
@@ -774,17 +842,22 @@ export class GameCloudMultiplayer {
     }
 
     let targetChannel = null;
+    let relayTopic = null;
     if (this.role === "host") {
       if (ip0 === 10 && ip1 === 10 && ip2 === 0 && ip3 >= 2 && ip3 <= MAX_PEER_SLOT) {
         const peer = this.peersById.get(ip3);
         if (peer?.dc?.readyState === "open") {
           targetChannel = peer.dc;
+        } else if (peer?.relayOpen && this.mqtt && this.roomCode) {
+          relayTopic = `${TOPIC_PREFIX}/${this.roomCode}/p/${peer.id}/h2c`;
         }
       }
     } else if (this.role === "client") {
-      // Client routes 10.10.0.1 (or any non-loopback IP) straight to Host's DataChannel
+      // Client routes 10.10.0.1 (or any non-loopback IP) straight to Host (WebRTC first, binary relay fallback)
       if (this.hostChannel?.readyState === "open") {
         targetChannel = this.hostChannel;
+      } else if (this.relayActive && this.mqtt && this.assignedPeerId && this.roomCode) {
+        relayTopic = `${TOPIC_PREFIX}/${this.roomCode}/p/${this.assignedPeerId}/c2h`;
       }
     }
 
@@ -807,6 +880,9 @@ export class GameCloudMultiplayer {
         } catch {
           // Drop packet on transient DataChannel backpressure/close
         }
+      } else if (relayTopic && this.mqtt) {
+        const copy = new Uint8Array(views.u8.subarray(pktPtr, pktPtr + pktSize));
+        this._queueRelayPacket(relayTopic, copy);
       }
     }
 
@@ -815,9 +891,114 @@ export class GameCloudMultiplayer {
     return totalBytes;
   }
 
+  _queueRelayPacket(topic, packet) {
+    if (!this._relayOutQueues) this._relayOutQueues = new Map();
+    let list = this._relayOutQueues.get(topic);
+    if (!list) {
+      list = [];
+      this._relayOutQueues.set(topic, list);
+    }
+    if (list.length < 32) {
+      list.push(packet);
+    }
+    if (!this._relayFlushTimer) {
+      this._relayFlushTimer = setTimeout(() => {
+        this._relayFlushTimer = null;
+        this._flushRelayQueues();
+      }, 35);
+    }
+  }
+
+  _flushRelayQueues() {
+    if (this._destroyed || !this.mqtt || !this._relayOutQueues) return;
+    for (const [topic, list] of this._relayOutQueues.entries()) {
+      if (list.length === 0) continue;
+      if (list.length === 1) {
+        this.mqtt.publishBinary(topic, list[0]);
+      } else {
+        let total = 6;
+        for (const p of list) total += 2 + p.length;
+        const frame = new Uint8Array(total);
+        frame[0] = 0x47; // 'G'
+        frame[1] = 0x43; // 'C'
+        frame[2] = 0x42; // 'B'
+        frame[3] = 0x31; // '1'
+        frame[4] = (list.length >> 8) & 0xff;
+        frame[5] = list.length & 0xff;
+        let off = 6;
+        for (const p of list) {
+          frame[off] = (p.length >> 8) & 0xff;
+          frame[off + 1] = p.length & 0xff;
+          frame.set(p, off + 2);
+          off += 2 + p.length;
+        }
+        this.mqtt.publishBinary(topic, frame);
+      }
+      list.length = 0;
+    }
+  }
+
+  _pushRelayFrame(rawU8, ip, port) {
+    if (rawU8.length === 1 && rawU8[0] === 0x00) return;
+    if (
+      rawU8.length >= 6 &&
+      rawU8[0] === 0x47 &&
+      rawU8[1] === 0x43 &&
+      rawU8[2] === 0x42 &&
+      rawU8[3] === 0x31
+    ) {
+      const count = (rawU8[4] << 8) | rawU8[5];
+      let off = 6;
+      for (let i = 0; i < count && off + 2 <= rawU8.length; i++) {
+        const len = (rawU8[off] << 8) | rawU8[off + 1];
+        off += 2;
+        if (off + len > rawU8.length) break;
+        if (len > 0) {
+          this.incoming.push({ data: rawU8.slice(off, off + len), ip, port });
+        }
+        off += len;
+      }
+      return;
+    }
+    this.incoming.push({ data: rawU8, ip, port });
+  }
+
   // ---------------------------------------------------------------------------
   // Peer Helpers & DataChannel Wiring
   // ---------------------------------------------------------------------------
+
+  _startKeepalive() {
+    if (this._keepaliveTimer) return;
+    this._keepaliveTimer = setInterval(() => {
+      if (this._destroyed) return;
+      if (this.role === "host") {
+        for (const peer of this.peersById.values()) {
+          if (peer.dc?.readyState === "open") {
+            try {
+              peer.dc.send(KEEPALIVE_PACKET);
+            } catch {
+              // Ignore transient DataChannel errors
+            }
+          }
+        }
+      } else if (this.role === "client") {
+        if (this.hostChannel?.readyState === "open") {
+          try {
+            this.hostChannel.send(KEEPALIVE_PACKET);
+          } catch {
+            // Ignore transient DataChannel errors
+          }
+        }
+      }
+    }, KEEPALIVE_INTERVAL_MS);
+  }
+
+  _stopKeepalive() {
+    if (this._keepaliveTimer) {
+      clearInterval(this._keepaliveTimer);
+      this._keepaliveTimer = null;
+    }
+  }
 
   _allocatePeerId() {
     if (this.peersById.size >= this.maxPeers) return null;
@@ -840,12 +1021,15 @@ export class GameCloudMultiplayer {
     if (typeof Blob !== "undefined" && rawData instanceof Blob) {
       rawData.arrayBuffer().then((ab) => {
         if (!this._destroyed) {
-          this.incoming.push({ data: new Uint8Array(ab), ip, port });
+          const u8 = new Uint8Array(ab);
+          if (u8.length === 1 && u8[0] === 0x00) return;
+          this.incoming.push({ data: u8, ip, port });
         }
       }).catch(() => {});
       return;
     }
     const u8 = toUint8Array(rawData);
+    if (u8.length === 1 && u8[0] === 0x00) return;
     this.incoming.push({ data: u8, ip, port });
   }
 
@@ -867,20 +1051,27 @@ export class GameCloudMultiplayer {
     dc.onopen = () => {
       if (this._destroyed) return;
       peer.open = true;
+      peer.everConnectedWebrtc = true;
+      this._startKeepalive();
       this._notifyPeerCount();
       this.onStatus(`${peer.name || "O'yinchi"} ulandi (${peer.virtualIpStr})`);
       this.onConnected({
         role: "host",
         peerId: peer.id,
         virtualIp: peer.virtualIpStr,
-        name: peer.name
+        name: peer.name,
+        transport: "webrtc"
       });
     };
 
     dc.onclose = () => {
       peer.open = false;
       this._notifyPeerCount();
-      if (peer.pc.connectionState === "failed" || peer.pc.connectionState === "closed") {
+      if (
+        !peer.relayOpen &&
+        (peer.everConnectedWebrtc || !peer.relayEnabled) &&
+        (peer.pc?.connectionState === "failed" || peer.pc?.connectionState === "closed")
+      ) {
         this._removeHostPeer(peer.id);
       }
     };
@@ -962,6 +1153,81 @@ export class GameCloudMultiplayer {
   // Automatic Room Code Signaling (MQTT over WSS)
   // ---------------------------------------------------------------------------
 
+  markServerReady() {
+    this.serverReady = true;
+    if (this.role !== "host" || !this.roomCode || !this.mqtt || this._destroyed) return;
+    const prefix = `${TOPIC_PREFIX}/${this.roomCode}`;
+    const payload = {
+      type: "server-ready",
+      roomCode: this.roomCode,
+      map: this.map,
+      hostName: this.hostName,
+      serverReady: true
+    };
+    this.mqtt.publish(`${prefix}/meta`, payload);
+    for (const cid of this._knownClientIds) {
+      this.mqtt.publish(`${prefix}/to-client/${cid}`, payload);
+    }
+  }
+
+  isServerReady() {
+    return this.role === "client" ? Boolean(this.hostServerReady) : true;
+  }
+
+  _scheduleHostMqttReconnect(prefix, toHostTopic) {
+    if (this._destroyed || this.role !== "host" || this._hostReconnectTimer) return;
+    this._hostReconnectTimer = setTimeout(async () => {
+      this._hostReconnectTimer = null;
+      if (this._destroyed || this.role !== "host" || !this.mqtt || this.mqtt.closed) return;
+      try {
+        await this.mqtt.connect(MQTT_BROKERS);
+        await this.mqtt.subscribe(toHostTopic);
+        for (const peer of this.peersById.values()) {
+          if (peer.relayEnabled) {
+            await this.mqtt.subscribe(`${prefix}/p/${peer.id}/c2h`).catch(() => {});
+          }
+        }
+        this.mqtt.publish(`${prefix}/meta`, {
+          type: "host-ready",
+          roomCode: this.roomCode,
+          map: this.map,
+          hostName: this.hostName,
+          serverReady: this.serverReady
+        });
+        if (this.serverReady) {
+          this.markServerReady();
+        }
+        this.onStatus(`Xona tayyor: ${this.roomCode}`);
+      } catch {
+        this._scheduleHostMqttReconnect(prefix, toHostTopic);
+      }
+    }, RECONNECT_DELAY_MS);
+  }
+
+  _handleHostRelayPacket(peerId, rawPayload) {
+    if (this._destroyed || this.role !== "host") return;
+    const peer = this.peersById.get(peerId);
+    if (!peer) return;
+
+    const rawU8 = toUint8Array(rawPayload);
+    if (!peer.relayOpen) {
+      peer.relayOpen = true;
+      this._notifyPeerCount();
+      if (!peer.open) {
+        this.onStatus(`${peer.name || "O'yinchi"} relay orqali ulandi (${peer.virtualIpStr})`);
+        this.onConnected({
+          role: "host",
+          peerId: peer.id,
+          virtualIp: peer.virtualIpStr,
+          name: peer.name,
+          transport: "relay"
+        });
+      }
+    }
+
+    this._pushRelayFrame(rawU8, [10, 10, 0, peerId], CLIENT_PORT);
+  }
+
   async hostRoom({ roomCode, map = "de_dust2", hostName = "Host" } = {}) {
     if (this._destroyed) throw new Error("GameCloudMultiplayer yopilgan.");
     const code = normalizeRoomCode(roomCode || GameCloudMultiplayer.generateRoomCode());
@@ -971,20 +1237,33 @@ export class GameCloudMultiplayer {
     this.roomCode = code;
     this.map = map || "de_dust2";
     this.hostName = hostName || "Host";
+    this.serverReady = false;
+    this._knownClientIds.clear();
 
     const prefix = `${TOPIC_PREFIX}/${code}`;
     const toHostTopic = `${prefix}/to-host`;
+    const relayTopicPrefix = `${prefix}/p/`;
 
     this.onStatus("Signal serveriga ulanmoqda...");
 
     const mqtt = new MqttWsClient({
-      onMessage: (topic, text) => {
-        if (topic !== toHostTopic) return;
-        this._handleHostSignalMessage(prefix, text).catch((err) => this.onError(err));
+      onMessage: (topic, payloadOrText, rawPayload) => {
+        if (topic === toHostTopic) {
+          const text = typeof payloadOrText === "string"
+            ? payloadOrText
+            : textDecoder.decode(toUint8Array(payloadOrText));
+          this._handleHostSignalMessage(prefix, text).catch((err) => this.onError(err));
+        } else if (topic.startsWith(relayTopicPrefix) && topic.endsWith("/c2h")) {
+          const peerId = Number(topic.slice(relayTopicPrefix.length, -4));
+          if (Number.isInteger(peerId) && peerId >= 2 && peerId <= MAX_PEER_SLOT) {
+            this._handleHostRelayPacket(peerId, rawPayload || payloadOrText);
+          }
+        }
       },
       onClose: () => {
         if (!this._destroyed && this.role === "host") {
-          this.onStatus("Signal aloqasi uzildi (faol P2P ishlayveradi)");
+          this.onStatus("Signal aloqasi uzildi — qayta ulanmoqda...");
+          this._scheduleHostMqttReconnect(prefix, toHostTopic);
         }
       },
       onError: (err) => this.onError(err)
@@ -994,11 +1273,13 @@ export class GameCloudMultiplayer {
     try {
       await mqtt.connect(MQTT_BROKERS);
       await mqtt.subscribe(toHostTopic);
+      this._startKeepalive();
       mqtt.publish(`${prefix}/meta`, {
         type: "host-ready",
         roomCode: code,
         map: this.map,
-        hostName: this.hostName
+        hostName: this.hostName,
+        serverReady: this.serverReady
       });
       this.onStatus(`Xona tayyor: ${code}`);
       return { roomCode: code };
@@ -1018,19 +1299,43 @@ export class GameCloudMultiplayer {
     }
     if (!msg || !msg.type || !msg.clientId) return;
 
+    this._knownClientIds.add(msg.clientId);
     const toClientTopic = `${prefix}/to-client/${msg.clientId}`;
+
+    if (msg.type === "peek") {
+      this.mqtt?.publish(toClientTopic, {
+        type: "room-meta",
+        map: this.map,
+        hostName: this.hostName,
+        serverReady: this.serverReady
+      });
+      return;
+    }
 
     if (msg.type === "hello") {
       let peer = this.peersByClientId.get(msg.clientId);
       if (peer) {
-        if (peer.pc.signalingState === "have-local-offer" && peer.pc.localDescription) {
+        if (peer.pc?.localDescription) {
           this.mqtt?.publish(toClientTopic, {
             type: "room-info",
             map: this.map,
             hostName: this.hostName,
+            peerId: peer.id,
+            relayEnabled: true,
+            serverReady: this.serverReady,
             offer: peer.pc.localDescription.toJSON
               ? peer.pc.localDescription.toJSON()
               : peer.pc.localDescription
+          });
+        } else if (!peer.pc && peer.relayEnabled) {
+          this.mqtt?.publish(toClientTopic, {
+            type: "room-info",
+            map: this.map,
+            hostName: this.hostName,
+            peerId: peer.id,
+            relayEnabled: true,
+            serverReady: this.serverReady,
+            offer: null
           });
         }
         return;
@@ -1045,7 +1350,14 @@ export class GameCloudMultiplayer {
         return;
       }
 
-      const pc = this._createPeerConnection();
+      const relayC2hTopic = `${prefix}/p/${peerId}/c2h`;
+      const relaySubPromise = this.mqtt ? this.mqtt.subscribe(relayC2hTopic).catch(() => {}) : Promise.resolve();
+
+      let pc = null;
+      if (typeof RTCPeerConnection === "function") {
+        pc = this._createPeerConnection();
+      }
+
       peer = {
         id: peerId,
         clientId: msg.clientId,
@@ -1053,6 +1365,9 @@ export class GameCloudMultiplayer {
         pc,
         dc: null,
         open: false,
+        everConnectedWebrtc: false,
+        relayEnabled: true,
+        relayOpen: false,
         remoteDescSet: false,
         pendingIce: [],
         virtualIpStr: `10.10.0.${peerId}`
@@ -1061,36 +1376,50 @@ export class GameCloudMultiplayer {
       this.peersById.set(peerId, peer);
       this.peersByClientId.set(msg.clientId, peer);
 
-      const dc = pc.createDataChannel("xash-udp", {
-        ordered: false,
-        maxRetransmits: 0
-      });
-      this._attachHostPeerChannel(peer, dc);
+      if (pc) {
+        const dc = pc.createDataChannel("xash-udp", {
+          ordered: false,
+          maxRetransmits: 0
+        });
+        this._attachHostPeerChannel(peer, dc);
 
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate && this.mqtt) {
-          this.mqtt.publish(toClientTopic, {
-            type: "ice",
-            clientId: msg.clientId,
-            candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate
-          });
-        }
-      };
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate && this.mqtt) {
+            this.mqtt.publish(toClientTopic, {
+              type: "ice",
+              clientId: msg.clientId,
+              candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate
+            });
+          }
+        };
 
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-          this._removeHostPeer(peerId);
-        }
-      };
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+            if (!peer.relayOpen && (peer.everConnectedWebrtc || !peer.relayEnabled)) {
+              this._removeHostPeer(peerId);
+            }
+          }
+        };
+      }
 
       try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        let offerPayload = null;
+        if (pc) {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          offerPayload = pc.localDescription.toJSON
+            ? pc.localDescription.toJSON()
+            : pc.localDescription;
+        }
+        await relaySubPromise;
         this.mqtt?.publish(toClientTopic, {
           type: "room-info",
           map: this.map,
           hostName: this.hostName,
-          offer: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription
+          peerId,
+          relayEnabled: true,
+          serverReady: this.serverReady,
+          offer: offerPayload
         });
         this.onStatus(`${peer.name} xonaga qo'shilmoqda...`);
       } catch (err) {
@@ -1099,7 +1428,7 @@ export class GameCloudMultiplayer {
       }
     } else if (msg.type === "answer" && msg.answer) {
       const peer = this.peersByClientId.get(msg.clientId);
-      if (!peer || peer.remoteDescSet) return;
+      if (!peer || !peer.pc || peer.remoteDescSet) return;
       try {
         await peer.pc.setRemoteDescription(msg.answer);
         peer.remoteDescSet = true;
@@ -1109,7 +1438,7 @@ export class GameCloudMultiplayer {
       }
     } else if (msg.type === "ice" && msg.candidate) {
       const peer = this.peersByClientId.get(msg.clientId);
-      if (!peer) return;
+      if (!peer || !peer.pc) return;
       if (peer.remoteDescSet) {
         try {
           await peer.pc.addIceCandidate(msg.candidate);
@@ -1122,30 +1451,112 @@ export class GameCloudMultiplayer {
     }
   }
 
-  async joinRoom({ roomCode, playerName = "Player", timeoutMs = 15000 } = {}) {
+  _scheduleClientMqttReconnect(prefix, toMeTopic) {
+    if (this._destroyed || this.role !== "client" || !this.relayActive || this._clientReconnectTimer) return;
+    this._clientReconnectTimer = setTimeout(async () => {
+      this._clientReconnectTimer = null;
+      if (this._destroyed || this.role !== "client" || !this.mqtt || this.mqtt.closed) return;
+      try {
+        await this.mqtt.connect(MQTT_BROKERS);
+        await this.mqtt.subscribe(toMeTopic);
+        if (this.relayTopicH2C) {
+          await this.mqtt.subscribe(this.relayTopicH2C);
+        }
+        if (this.relayTopicC2H && this.relayActive) {
+          this.mqtt.publishBinary(this.relayTopicC2H, KEEPALIVE_PACKET);
+        }
+      } catch {
+        this._scheduleClientMqttReconnect(prefix, toMeTopic);
+      }
+    }, RECONNECT_DELAY_MS);
+  }
+
+  async _ensureClientMqtt(code) {
+    const prefix = `${TOPIC_PREFIX}/${code}`;
+    const toMeTopic = `${prefix}/to-client/${this.clientId}`;
+
+    if (this.mqtt && !this.mqtt.closed && this.mqtt.isConnected() && this.roomCode === code) {
+      if (!this.mqtt.subscribedTopics.has(toMeTopic)) {
+        await this.mqtt.subscribe(toMeTopic);
+      }
+      return { mqtt: this.mqtt, prefix, toMeTopic };
+    }
+
+    if (this.mqtt) {
+      this.mqtt.close();
+      this.mqtt = null;
+    }
+    this.hostServerReady = false;
+
+    const mqtt = new MqttWsClient({
+      onMessage: (topic, payloadOrText, rawPayload) => {
+        if (this._destroyed || this.role !== "client") return;
+        if (this.relayTopicH2C && topic === this.relayTopicH2C) {
+          const u8 = toUint8Array(rawPayload || payloadOrText);
+          this._pushRelayFrame(u8, HOST_VIRTUAL_IP, HOST_PORT);
+          return;
+        }
+        if (topic !== toMeTopic) return;
+        const text = typeof payloadOrText === "string"
+          ? payloadOrText
+          : textDecoder.decode(toUint8Array(payloadOrText));
+        let msg;
+        try {
+          msg = JSON.parse(text);
+        } catch {
+          return;
+        }
+        if (!msg || !msg.type) return;
+
+        if (msg.type === "server-ready") {
+          this.hostServerReady = true;
+        } else if (msg.type === "room-meta") {
+          this.map = msg.map || "de_dust2";
+          this.hostName = msg.hostName || "Host";
+          if (msg.serverReady) this.hostServerReady = true;
+        }
+
+        for (const listener of Array.from(this._clientSignalListeners)) {
+          listener(msg);
+        }
+      },
+      onClose: () => {
+        if (!this._destroyed && this.role === "client" && this.relayActive) {
+          this._scheduleClientMqttReconnect(prefix, toMeTopic);
+        }
+      },
+      onError: (err) => this.onError(err)
+    });
+
+    this.mqtt = mqtt;
+    this.role = "client";
+    this.roomCode = code;
+
+    await mqtt.connect(MQTT_BROKERS);
+    await mqtt.subscribe(toMeTopic);
+    return { mqtt, prefix, toMeTopic };
+  }
+
+  async peekRoom({ roomCode, playerName = "Player", timeoutMs = 12000 } = {}) {
     if (this._destroyed) throw new Error("GameCloudMultiplayer yopilgan.");
     const code = normalizeRoomCode(roomCode);
     if (!code) throw new Error("Xona kodini kiriting.");
 
     this.role = "client";
-    this.roomCode = code;
-    this.hostPendingIce = [];
-    this.hostRemoteDescSet = false;
+    this.onStatus(`Xona ${code} tekshirilmoqda...`);
 
-    const prefix = `${TOPIC_PREFIX}/${code}`;
+    const { mqtt, prefix } = await this._ensureClientMqtt(code);
     const toHostTopic = `${prefix}/to-host`;
     const myClientId = this.clientId;
-    const toMeTopic = `${prefix}/to-client/${myClientId}`;
-
-    this.onStatus(`Xona ${code} qidirilmoqda...`);
+    const cleanName = String(playerName || "Player").slice(0, 24);
 
     return new Promise((resolve, reject) => {
       let settled = false;
       let retryTimer = null;
       let timeoutTimer = null;
-      let roomMeta = { map: "de_dust2", hostName: "Host" };
 
-      const cleanupTimers = () => {
+      const cleanup = () => {
+        this._clientSignalListeners.delete(onSignal);
         if (retryTimer) {
           clearInterval(retryTimer);
           retryTimer = null;
@@ -1159,36 +1570,176 @@ export class GameCloudMultiplayer {
       const fail = (err) => {
         if (settled) return;
         settled = true;
-        cleanupTimers();
+        cleanup();
         this.onError(err);
         reject(err);
       };
+
+      const onSignal = (msg) => {
+        if (settled || this._destroyed) return;
+        if (msg.type === "room-meta") {
+          settled = true;
+          cleanup();
+          const meta = {
+            map: msg.map || "de_dust2",
+            hostName: msg.hostName || "Host",
+            serverReady: Boolean(msg.serverReady),
+            roomCode: code
+          };
+          this.map = meta.map;
+          this.hostName = meta.hostName;
+          this.hostServerReady = meta.serverReady;
+          this.onRoomMeta(meta);
+          resolve(meta);
+        } else if (msg.type === "room-full") {
+          fail(new Error(msg.reason || "Xona to'lgan."));
+        }
+      };
+
+      this._clientSignalListeners.add(onSignal);
 
       timeoutTimer = setTimeout(() => {
         fail(new Error(`Xona (${code}) javob bermadi (${Math.round(timeoutMs / 1000)}s).`));
       }, timeoutMs);
 
-      const handleSignal = async (topic, text) => {
-        if (topic !== toMeTopic || settled || this._destroyed) return;
-        let msg;
-        try {
-          msg = JSON.parse(text);
-        } catch {
+      const sendPeek = () => {
+        if (settled || this._destroyed) return;
+        mqtt.publish(toHostTopic, {
+          type: "peek",
+          clientId: myClientId,
+          name: cleanName
+        });
+      };
+
+      sendPeek();
+      retryTimer = setInterval(sendPeek, 2000);
+    });
+  }
+
+  async connectToHost({ roomCode, playerName = "Player", timeoutMs = 18000 } = {}) {
+    if (this._destroyed) throw new Error("GameCloudMultiplayer yopilgan.");
+    const code = normalizeRoomCode(roomCode);
+    if (!code) throw new Error("Xona kodini kiriting.");
+
+    this.role = "client";
+    this.hostPendingIce = [];
+    this.hostRemoteDescSet = false;
+    this.assignedPeerId = null;
+    this.relayActive = false;
+    this.relayTopicH2C = null;
+    this.relayTopicC2H = null;
+
+    if (this.hostChannel) {
+      try {
+        this.hostChannel.close();
+      } catch {
+        // Ignore
+      }
+      this.hostChannel = null;
+    }
+    if (this.hostPc) {
+      try {
+        this.hostPc.close();
+      } catch {
+        // Ignore
+      }
+      this.hostPc = null;
+    }
+
+    this.onStatus(`Xona ${code} ga ulanmoqda...`);
+
+    const { mqtt, prefix } = await this._ensureClientMqtt(code);
+    const toHostTopic = `${prefix}/to-host`;
+    const myClientId = this.clientId;
+    const cleanName = String(playerName || "Player").slice(0, 24);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let retryTimer = null;
+      let timeoutTimer = null;
+      let fallbackTimer = null;
+      let roomInfoReceived = false;
+      let relaySubPromise = null;
+      let relayEnabled = false;
+      let roomMeta = { map: "de_dust2", hostName: "Host" };
+
+      const cleanupTimers = () => {
+        if (retryTimer) {
+          clearInterval(retryTimer);
+          retryTimer = null;
+        }
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+      };
+
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupTimers();
+        this._clientSignalListeners.delete(onSignal);
+        this.onError(err);
+        reject(err);
+      };
+
+      const activateRelayFallback = async () => {
+        if (settled || this._destroyed) return;
+        if (!relayEnabled || !this.assignedPeerId || !this.mqtt || !this.relayTopicC2H) {
           return;
         }
-        if (!msg || !msg.type) return;
+        if (relaySubPromise) {
+          await relaySubPromise;
+        }
+        if (settled || this._destroyed) return;
+        settled = true;
+        cleanupTimers();
+        this.relayActive = true;
+        this.mqtt.publishBinary(this.relayTopicC2H, KEEPALIVE_PACKET);
+        this._startKeepalive();
+        this._notifyPeerCount();
+
+        const result = {
+          map: roomMeta.map,
+          hostName: roomMeta.hostName,
+          hostIp: HOST_VIRTUAL_IP_STR,
+          hostPort: HOST_PORT,
+          peerId: this.assignedPeerId,
+          serverReady: this.hostServerReady,
+          transport: "relay"
+        };
+        this.onStatus("Relay orqali ulandi (NAT aylanib o‘tildi)");
+        this.onConnected({ role: "client", ...result });
+        resolve(result);
+      };
+
+      timeoutTimer = setTimeout(() => {
+        if (roomInfoReceived && relayEnabled && this.assignedPeerId) {
+          activateRelayFallback().catch(fail);
+        } else {
+          fail(new Error(`Xona (${code}) javob bermadi (${Math.round(timeoutMs / 1000)}s).`));
+        }
+      }, timeoutMs);
+
+      const onSignal = async (msg) => {
+        if (this._destroyed) return;
 
         if (msg.type === "room-full") {
-          fail(new Error(msg.reason || "Xona to'lgan."));
+          if (!settled) fail(new Error(msg.reason || "Xona to'lgan."));
           return;
         }
 
-        if (msg.type === "room-info" && msg.offer) {
+        if (msg.type === "room-info" && (msg.offer || msg.peerId)) {
           if (retryTimer) {
             clearInterval(retryTimer);
             retryTimer = null;
           }
-          if (this.hostPc) return;
+          if (roomInfoReceived) return;
+          roomInfoReceived = true;
 
           roomMeta = {
             map: msg.map || "de_dust2",
@@ -1196,8 +1747,34 @@ export class GameCloudMultiplayer {
           };
           this.map = roomMeta.map;
           this.hostName = roomMeta.hostName;
-          this.onRoomMeta({ ...roomMeta, roomCode: code });
+          this.assignedPeerId = msg.peerId ?? null;
+          this.hostServerReady = this.hostServerReady || Boolean(msg.serverReady);
+          relayEnabled = Boolean(this.assignedPeerId && msg.relayEnabled !== false);
+
+          this.onRoomMeta({
+            ...roomMeta,
+            serverReady: this.hostServerReady,
+            roomCode: code
+          });
           this.onStatus(`Host topildi (${roomMeta.hostName} • ${roomMeta.map}), P2P ulanmoqda...`);
+
+          if (relayEnabled) {
+            this.relayTopicH2C = `${prefix}/p/${this.assignedPeerId}/h2c`;
+            this.relayTopicC2H = `${prefix}/p/${this.assignedPeerId}/c2h`;
+            relaySubPromise = mqtt.subscribe(this.relayTopicH2C).catch(() => {});
+            fallbackTimer = setTimeout(() => {
+              activateRelayFallback().catch(fail);
+            }, RELAY_FALLBACK_MS);
+          }
+
+          if (!msg.offer || typeof RTCPeerConnection !== "function") {
+            if (relayEnabled) {
+              await activateRelayFallback();
+            } else {
+              fail(new Error("WebRTC qo'llab-quvvatlanmaydi va relay yoqilmagan."));
+            }
+            return;
+          }
 
           try {
             const pc = this._createPeerConnection();
@@ -1215,7 +1792,11 @@ export class GameCloudMultiplayer {
 
             pc.onconnectionstatechange = () => {
               if (pc.connectionState === "failed" && !settled) {
-                fail(new Error("WebRTC P2P ulanishi amalga oshmadi (NAT/Firewall)."));
+                if (relayEnabled) {
+                  activateRelayFallback().catch(fail);
+                } else {
+                  fail(new Error("WebRTC P2P ulanishi amalga oshmadi (NAT/Firewall)."));
+                }
               } else if (pc.connectionState === "disconnected" || pc.connectionState === "closed") {
                 this._notifyPeerCount();
               }
@@ -1227,19 +1808,28 @@ export class GameCloudMultiplayer {
               this.hostChannel = dc;
 
               dc.onopen = () => {
-                if (settled || this._destroyed) return;
-                settled = true;
-                cleanupTimers();
+                if (this._destroyed) return;
+                this._startKeepalive();
                 this._notifyPeerCount();
-                const result = {
-                  map: roomMeta.map,
-                  hostName: roomMeta.hostName,
-                  hostIp: HOST_VIRTUAL_IP_STR,
-                  hostPort: HOST_PORT
-                };
-                this.onStatus(`Ulandi: ${roomMeta.hostName} (${roomMeta.map})`);
-                this.onConnected({ role: "client", ...result });
-                resolve(result);
+                if (!settled) {
+                  settled = true;
+                  cleanupTimers();
+                  const result = {
+                    map: roomMeta.map,
+                    hostName: roomMeta.hostName,
+                    hostIp: HOST_VIRTUAL_IP_STR,
+                    hostPort: HOST_PORT,
+                    peerId: this.assignedPeerId,
+                    serverReady: this.hostServerReady,
+                    transport: "webrtc"
+                  };
+                  this.onStatus(`Ulandi: ${roomMeta.hostName} (${roomMeta.map})`);
+                  this.onConnected({ role: "client", ...result });
+                  resolve(result);
+                } else {
+                  // WebRTC finished opening after relay fallback: sendto now prefers hostChannel automatically
+                  this.onStatus(`P2P to'g'ridan-to'g'ri ulandi: ${roomMeta.hostName} (${roomMeta.map})`);
+                }
               };
 
               dc.onclose = () => {
@@ -1264,7 +1854,11 @@ export class GameCloudMultiplayer {
               answer: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription
             });
           } catch (err) {
-            fail(err);
+            if (relayEnabled) {
+              activateRelayFallback().catch(fail);
+            } else {
+              fail(err);
+            }
           }
         } else if (msg.type === "ice" && msg.candidate) {
           if (this.hostPc && this.hostRemoteDescSet) {
@@ -1279,35 +1873,25 @@ export class GameCloudMultiplayer {
         }
       };
 
-      const mqtt = new MqttWsClient({
-        onMessage: (topic, text) => {
-          handleSignal(topic, text).catch(fail);
-        },
-        onError: (err) => {
-          if (!settled) this.onError(err);
-        }
-      });
-      this.mqtt = mqtt;
+      this._clientSignalListeners.add(onSignal);
 
-      mqtt
-        .connect(MQTT_BROKERS)
-        .then(() => mqtt.subscribe(toMeTopic))
-        .then(() => {
-          if (settled || this._destroyed) return;
-          const sendHello = () => {
-            mqtt.publish(toHostTopic, {
-              type: "hello",
-              clientId: myClientId,
-              name: String(playerName || "Player").slice(0, 24)
-            });
-          };
-          sendHello();
-          retryTimer = setInterval(() => {
-            if (!settled && !this.hostPc) sendHello();
-          }, 3000);
-        })
-        .catch(fail);
+      const sendHello = () => {
+        if (settled || roomInfoReceived || this._destroyed) return;
+        mqtt.publish(toHostTopic, {
+          type: "hello",
+          clientId: myClientId,
+          name: cleanName
+        });
+      };
+      sendHello();
+      retryTimer = setInterval(() => {
+        if (!settled && !roomInfoReceived) sendHello();
+      }, 2000);
     });
+  }
+
+  async joinRoom({ roomCode, playerName = "Player", timeoutMs = 20000 } = {}) {
+    return this.connectToHost({ roomCode, playerName, timeoutMs });
   }
 
   // ---------------------------------------------------------------------------
@@ -1399,6 +1983,7 @@ export class GameCloudMultiplayer {
 
       dc.onopen = () => {
         if (this._destroyed) return;
+        this._startKeepalive();
         this._notifyPeerCount();
         this.onStatus(`Ulandi: ${this.hostName} (${this.map})`);
         this.onConnected({
@@ -1476,14 +2061,14 @@ export class GameCloudMultiplayer {
     if (this.role === "host") {
       let openCount = 0;
       for (const peer of this.peersById.values()) {
-        if (peer.open && peer.dc?.readyState === "open") {
+        if ((peer.open && peer.dc?.readyState === "open") || peer.relayOpen) {
           openCount++;
         }
       }
       return openCount;
     }
     if (this.role === "client") {
-      return this.hostChannel?.readyState === "open" ? 1 : 0;
+      return this.hostChannel?.readyState === "open" || this.relayActive ? 1 : 0;
     }
     return 0;
   }
@@ -1491,6 +2076,25 @@ export class GameCloudMultiplayer {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+
+    this._stopKeepalive();
+    if (this._relayFlushTimer) {
+      clearTimeout(this._relayFlushTimer);
+      this._relayFlushTimer = null;
+    }
+    if (this._relayOutQueues) {
+      this._relayOutQueues.clear();
+    }
+    if (this._hostReconnectTimer) {
+      clearTimeout(this._hostReconnectTimer);
+      this._hostReconnectTimer = null;
+    }
+    if (this._clientReconnectTimer) {
+      clearTimeout(this._clientReconnectTimer);
+      this._clientReconnectTimer = null;
+    }
+    this._clientSignalListeners.clear();
+    this._knownClientIds.clear();
 
     if (this.mqtt) {
       this.mqtt.close();
@@ -1537,6 +2141,12 @@ export class GameCloudMultiplayer {
     this._origFsRead = null;
 
     this.incoming.clear();
+    this.serverReady = false;
+    this.hostServerReady = false;
+    this.relayActive = false;
+    this.assignedPeerId = null;
+    this.relayTopicH2C = null;
+    this.relayTopicC2H = null;
     this.role = "none";
     this._notifyPeerCount();
   }
