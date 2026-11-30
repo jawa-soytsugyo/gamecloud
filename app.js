@@ -1,6 +1,7 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
-import { XashLauncher } from "./games/xash-launcher.js?v=gyro6";
+import { XashLauncher } from "./games/xash-launcher.js?v=mp7";
 import { MobileControlsManager } from "./games/mobile-controls.js?v=gyro6";
+import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=mp7";
 
 const BASE_PACK = {
   id: "cs16:base-v1",
@@ -37,6 +38,7 @@ const PACK_CONFIG = {
 };
 
 const QUALITY_RESOLUTIONS = {
+  potato: { w: 426, h: 240 },
   ultra: { w: 480, h: 270 },
   fast: { w: 640, h: 360 },
   balanced: { w: 800, h: 450 },
@@ -123,6 +125,12 @@ let activeLaunchAbort = null;
 let hasBootedEngine = false;
 let cacheUiSeq = 0;
 let lanInfo = null;
+let mpMode = "solo";
+let hostRoomCode = GameCloudMultiplayer.generateRoomCode();
+let activeMp = null;
+let activeRoomCode = "";
+let manualHostReady = false;
+let manualJoinInfo = null;
 
 const isMobileDevice =
   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
@@ -164,6 +172,7 @@ const hudEditorBar = document.getElementById("hudEditorBar");
 const mobileSettingsDrawer = document.getElementById("mobileSettingsDrawer");
 const rotateHint = document.getElementById("rotateHint");
 
+const pcSettingsBtn = document.getElementById("pcSettingsBtn");
 const toggleMobileHudBtn = document.getElementById("toggleMobileHudBtn");
 const editHudBtn = document.getElementById("editHudBtn");
 const toggleGyroPanelBtn = document.getElementById("toggleGyroPanelBtn");
@@ -184,6 +193,10 @@ const closeNumpadBtn = document.getElementById("closeNumpadBtn");
 const quickFsBtn = document.getElementById("quickFsBtn");
 
 const closeMobileSettingsBtn = document.getElementById("closeMobileSettingsBtn");
+const drawerMpInfo = document.getElementById("drawerMpInfo");
+const drawerRoomCode = document.getElementById("drawerRoomCode");
+const drawerPeerCount = document.getElementById("drawerPeerCount");
+const drawerCopyInviteBtn = document.getElementById("drawerCopyInviteBtn");
 const drawerGyroStatus = document.getElementById("drawerGyroStatus");
 const drawerGyroPowerBtn = document.getElementById("drawerGyroPowerBtn");
 const drawerGyroInvertY = document.getElementById("drawerGyroInvertY");
@@ -202,6 +215,21 @@ const overlayCacheBadge = document.getElementById("overlayCacheBadge");
 const overlayDesc = document.getElementById("overlayDesc");
 const modePcBtn = document.getElementById("modePcBtn");
 const modeMobileBtn = document.getElementById("modeMobileBtn");
+const mpModeTabs = document.querySelectorAll(".mp-tab");
+const mpPanel = document.getElementById("mpPanel");
+const mpHostBox = document.getElementById("mpHostBox");
+const mpJoinBox = document.getElementById("mpJoinBox");
+const mpRoomCodeBadge = document.getElementById("mpRoomCodeBadge");
+const mpCopyLinkBtn = document.getElementById("mpCopyLinkBtn");
+const mpJoinCodeInput = document.getElementById("mpJoinCodeInput");
+const mpStatusText = document.getElementById("mpStatusText");
+const mpCreateOfferBtn = document.getElementById("mpCreateOfferBtn");
+const mpManualOfferOut = document.getElementById("mpManualOfferOut");
+const mpManualAnswerInput = document.getElementById("mpManualAnswerInput");
+const mpApplyAnswerBtn = document.getElementById("mpApplyAnswerBtn");
+const mpManualOfferInput = document.getElementById("mpManualOfferInput");
+const mpAcceptOfferBtn = document.getElementById("mpAcceptOfferBtn");
+const mpManualAnswerOut = document.getElementById("mpManualAnswerOut");
 const playerNameInput = document.getElementById("playerNameInput");
 const startMapSelect = document.getElementById("startMapSelect");
 const qualitySelect = document.getElementById("qualitySelect");
@@ -319,11 +347,155 @@ function setLaunchControlsDisabled(disabled) {
   playCsBtn.disabled = disabled;
   modePcBtn.disabled = disabled;
   modeMobileBtn.disabled = disabled;
+  mpModeTabs.forEach((t) => {
+    t.disabled = disabled;
+  });
+  mpJoinCodeInput.disabled = disabled;
+  mpCreateOfferBtn.disabled = disabled;
+  mpApplyAnswerBtn.disabled = disabled;
+  mpAcceptOfferBtn.disabled = disabled;
   playerNameInput.disabled = disabled;
   startMapSelect.disabled = disabled;
   qualitySelect.disabled = disabled;
   botCountSelect.disabled = disabled;
   botDifficultySelect.disabled = disabled;
+}
+
+function getInviteUrl(code = hostRoomCode) {
+  const u = new URL(window.location.href);
+  u.searchParams.delete("mode");
+  u.searchParams.delete("map");
+  u.searchParams.set("play", "cs16");
+  u.searchParams.set("join", String(code || "").trim().toUpperCase());
+  return u.toString();
+}
+
+async function copyInviteLink(btnEl, code) {
+  const url = getInviteUrl(code);
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = url;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand("copy");
+      ta.remove();
+    } catch {
+      copied = false;
+    }
+  }
+  if (btnEl) {
+    const orig = btnEl.dataset.origLabel || btnEl.textContent;
+    btnEl.dataset.origLabel = orig;
+    btnEl.textContent = copied ? "Nusxalandi ✓" : "Nusxalanmadi";
+    setTimeout(() => {
+      btnEl.textContent = orig;
+    }, 2000);
+  }
+  if (copied) {
+    mpStatusText.textContent = "Taklif havolasi nusxalandi!";
+  }
+}
+
+function updateMpDrawerInfo(roomCode = activeRoomCode, peerCount = activeMp?.getPeerCount?.() ?? 0) {
+  const isMp = mpMode !== "solo" && Boolean(activeMp);
+  drawerMpInfo.classList.toggle("hidden", !isMp);
+  if (!isMp) return;
+  const codeLabel = roomCode || "Qo‘lda";
+  drawerRoomCode.textContent = codeLabel;
+  drawerPeerCount.textContent = `Do‘stlar: ${peerCount}`;
+  drawerCopyInviteBtn.classList.toggle("hidden", !roomCode || roomCode === "Qo‘lda");
+  if (xashLauncher?.running) {
+    xashStatusBadge.textContent =
+      mpMode === "host"
+        ? `Xona: ${codeLabel} • ${peerCount} do‘st`
+        : `Ulangan: ${codeLabel}`;
+  }
+}
+
+function destroyActiveMp() {
+  if (activeMp) {
+    try {
+      activeMp.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    activeMp = null;
+  }
+  activeRoomCode = "";
+  manualHostReady = false;
+  manualJoinInfo = null;
+  updateMpDrawerInfo("", 0);
+}
+
+function createMpInstance() {
+  return new GameCloudMultiplayer({
+    onStatus: (msg) => {
+      if (!msg) return;
+      mpStatusText.textContent = msg;
+      if (isLaunching) {
+        launchStatusText.textContent = msg;
+      }
+      appendConsoleLog(`[MP] ${msg}`);
+    },
+    onPeerCountChange: (count) => {
+      updateMpDrawerInfo(activeRoomCode, count);
+      appendConsoleLog(`[MP] Ulangan do‘stlar: ${count}`);
+    },
+    onRoomMeta: (meta) => {
+      if (meta?.map) {
+        appendConsoleLog(`[MP] Xona xaritasi: ${meta.map}`);
+      }
+    },
+    onConnected: () => {
+      mpStatusText.textContent = "P2P aloqa ulandi!";
+      updateMpDrawerInfo(activeRoomCode, activeMp?.getPeerCount?.() ?? 1);
+    },
+    onError: (err) => {
+      const msg = err?.message || String(err || "Multiplayer xatosi");
+      mpStatusText.textContent = `Xato: ${msg}`;
+      appendConsoleLog(`[MP Xato] ${msg}`);
+    }
+  });
+}
+
+function setMpMode(mode) {
+  const next = mode === "host" || mode === "join" ? mode : "solo";
+  if (mpMode !== next && !hasBootedEngine && !isLaunching) {
+    destroyActiveMp();
+  }
+  mpMode = next;
+  mpModeTabs.forEach((tab) => {
+    const isAct = tab.dataset.mpMode === next;
+    tab.classList.toggle("active", isAct);
+    tab.setAttribute("aria-selected", String(isAct));
+  });
+  mpPanel.classList.toggle("hidden", next === "solo");
+  mpHostBox.classList.toggle("hidden", next !== "host");
+  mpJoinBox.classList.toggle("hidden", next !== "join");
+  if (next === "host") {
+    if (!hostRoomCode) hostRoomCode = GameCloudMultiplayer.generateRoomCode();
+    mpRoomCodeBadge.textContent = hostRoomCode;
+    mpStatusText.textContent = "Do‘stingizga xona kodi yoki havolani yuboring.";
+  } else if (next === "join") {
+    const code = mpJoinCodeInput.value.trim().toUpperCase();
+    mpStatusText.textContent = code
+      ? `Xona kodi: ${code}. Boshlash tugmasini bosing.`
+      : "Do‘stingiz bergan xona kodini kiriting.";
+  } else {
+    mpStatusText.textContent = "";
+  }
 }
 
 function applyModeDefaults(mode, loadSavedForMode = true) {
@@ -666,6 +838,9 @@ function ensureXashLauncher() {
         setLaunchOverlayVisible(false);
         document.body.classList.add("game-active");
         xashCanvasWrap.classList.add("game-running");
+        if (activeMp) {
+          updateMpDrawerInfo(activeRoomCode, activeMp.getPeerCount());
+        }
         if (currentMode === "mobile") {
           const startedInMenu = startMapSelect.value === "menu";
           // In Main Menu (Asosiy menyu), keep touch HUD hidden so taps hit Multiplayer / Create game / Ok directly!
@@ -691,6 +866,7 @@ function ensureXashLauncher() {
         }
       },
       onExit: () => {
+        destroyActiveMp();
         document.body.classList.remove("game-active");
         xashCanvasWrap.classList.remove("game-running");
         releaseScreenWakeLock();
@@ -760,6 +936,7 @@ function exitCleanlyToCatalog() {
   releaseScreenWakeLock();
   const u = new URL(window.location.href);
   u.searchParams.delete("play");
+  u.searchParams.delete("join");
   window.location.replace(u.toString());
 }
 
@@ -772,6 +949,11 @@ async function startRealCs16() {
     const u = new URL(window.location.href);
     u.searchParams.set("play", "cs16");
     u.searchParams.set("mode", currentMode);
+    if (mpMode === "join" && mpJoinCodeInput.value.trim()) {
+      u.searchParams.set("join", mpJoinCodeInput.value.trim().toUpperCase());
+    } else {
+      u.searchParams.delete("join");
+    }
     window.location.replace(u.toString());
     return;
   }
@@ -782,29 +964,33 @@ async function startRealCs16() {
 
   // Snapshot all user choices before any async work begins
   const launchMode = currentMode;
+  const launchMpMode = mpMode;
   const isMob = launchMode === "mobile";
   const cfg = getActivePackConfig(launchMode);
-  const chosenMap = startMapSelect.value;
+  let chosenMap = startMapSelect.value;
   const chosenQuality = qualitySelect.value;
   const chosenBots = botCountSelect.value !== "" ? Number(botCountSelect.value) : isMob ? 2 : 4;
   const chosenDifficulty = botDifficultySelect.value !== "" ? Number(botDifficultySelect.value) : 1;
   const chosenName = playerNameInput.value;
   const lowRamMode = Boolean(
-    HW_PROFILE.isLowRam || isMob || chosenQuality === "ultra" || chosenQuality === "fast"
+    HW_PROFILE.isLowRam ||
+      isMob ||
+      chosenQuality === "potato" ||
+      chosenQuality === "ultra" ||
+      chosenQuality === "fast"
   );
   savePrefs(launchMode);
 
   const abortCtrl = new AbortController();
   activeLaunchAbort = abortCtrl;
 
-  // Create & resume AudioContext synchronously inside user click/tap gesture so sound is unlocked!
-  // Use latencyHint:"playback" so Chrome/Android allocates a glitch-free hardware playback buffer.
+  // Create & resume AudioContext synchronously inside user click/tap gesture with low-latency interactive hint!
   let unlockedAudioCtx = null;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (AudioCtx) {
       try {
-        unlockedAudioCtx = new AudioCtx({ latencyHint: "playback" });
+        unlockedAudioCtx = new AudioCtx({ latencyHint: "interactive" });
       } catch {
         unlockedAudioCtx = new AudioCtx();
       }
@@ -822,6 +1008,73 @@ async function startRealCs16() {
 
   let succeeded = false;
   try {
+    let multiplayerNet = null;
+    let multiplayerRole = "solo";
+    let connectAddress;
+
+    if (launchMpMode === "host") {
+      multiplayerRole = "host";
+      if (manualHostReady && activeMp) {
+        multiplayerNet = activeMp;
+      } else {
+        destroyActiveMp();
+        const mp = createMpInstance();
+        activeMp = mp;
+        activeRoomCode = hostRoomCode;
+        launchStatusText.textContent = "Multiplayer xona yaratilmoqda...";
+        logStage("mp hostRoom start");
+        const hosted = await mp.hostRoom({
+          roomCode: hostRoomCode,
+          map: chosenMap,
+          hostName: chosenName.trim() || "GameCloud"
+        });
+        hostRoomCode = hosted?.roomCode || hostRoomCode;
+        activeRoomCode = hostRoomCode;
+        mpRoomCodeBadge.textContent = hostRoomCode;
+        multiplayerNet = mp;
+        logStage(`mp hostRoom ready (${hostRoomCode})`);
+      }
+      updateMpDrawerInfo(hostRoomCode, multiplayerNet.getPeerCount());
+    } else if (launchMpMode === "join") {
+      multiplayerRole = "client";
+      let joinInfo = null;
+      if (manualJoinInfo && activeMp) {
+        multiplayerNet = activeMp;
+        joinInfo = manualJoinInfo;
+      } else {
+        const code = mpJoinCodeInput.value.trim().toUpperCase();
+        if (!code) {
+          throw new Error("Xona kodini kiriting (masalan: GC4829)");
+        }
+        destroyActiveMp();
+        const mp = createMpInstance();
+        activeMp = mp;
+        activeRoomCode = code;
+        launchStatusText.textContent = `Xonaga ulanilmoqda (${code})...`;
+        logStage(`mp joinRoom start (${code})`);
+        joinInfo = await mp.joinRoom({
+          roomCode: code,
+          playerName: chosenName.trim() || "GameCloud",
+          timeoutMs: 20000
+        });
+        multiplayerNet = mp;
+        logStage(`mp joinRoom ready (${code}, map=${joinInfo?.map})`);
+      }
+      // Match client map to host BEFORE pack selection & unpackPacksByIds (essential in Low-RAM mode)
+      chosenMap = joinInfo?.map || "de_dust2";
+      if (Array.from(startMapSelect.options).some((o) => o.value === chosenMap)) {
+        startMapSelect.value = chosenMap;
+      }
+      connectAddress = `${joinInfo?.hostIp || "127.0.0.1"}:${joinInfo?.hostPort || 27015}`;
+      updateMpDrawerInfo(activeRoomCode, multiplayerNet.getPeerCount());
+    } else {
+      destroyActiveMp();
+    }
+
+    if (abortCtrl.signal.aborted) {
+      throw new DOMException("Bekor qilindi", "AbortError");
+    }
+
     const allMetas = await storage.listPackMeta(null);
     let evicted = false;
     for (const m of allMetas) {
@@ -955,18 +1208,25 @@ async function startRealCs16() {
       unpacked,
       playerName: chosenName,
       startMap: chosenMap,
-      botCount: chosenBots,
+      botCount: launchMpMode === "join" ? 0 : chosenBots,
       botDifficulty: chosenDifficulty,
       audioContext: unlockedAudioCtx,
       renderWidth: res.w,
       renderHeight: res.h,
       quality: chosenQuality,
       mobileMode: isMob,
-      lowRamMode
+      lowRamMode,
+      multiplayerNet,
+      multiplayerRole,
+      connectAddress
     });
     unpacked = null;
     succeeded = true;
+    if (multiplayerNet) {
+      updateMpDrawerInfo(activeRoomCode, multiplayerNet.getPeerCount());
+    }
   } catch (err) {
+    destroyActiveMp();
     downloadProgressWrap.classList.add("hidden");
     if (unlockedAudioCtx && unlockedAudioCtx.state !== "closed") {
       unlockedAudioCtx.close().catch(() => {});
@@ -1008,6 +1268,7 @@ function closeCs16Modal() {
     activeLaunchAbort.abort();
     activeLaunchAbort = null;
   }
+  destroyActiveMp();
   document.body.classList.remove("game-active");
   xashCanvasWrap.classList.remove("game-running");
   mobileSettingsDrawer.classList.add("hidden");
@@ -1118,7 +1379,101 @@ drawerEditHudBtn.addEventListener("click", () => {
 
 quickSettingsBtn.addEventListener("click", () => {
   ensureMobileControls();
+  updateMpDrawerInfo();
   mobileSettingsDrawer.classList.remove("hidden");
+});
+
+pcSettingsBtn.addEventListener("click", () => {
+  ensureMobileControls();
+  updateMpDrawerInfo();
+  mobileSettingsDrawer.classList.remove("hidden");
+});
+
+mpModeTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    if (isLaunching) return;
+    setMpMode(tab.dataset.mpMode);
+  });
+});
+
+mpCopyLinkBtn.addEventListener("click", () => {
+  copyInviteLink(mpCopyLinkBtn, hostRoomCode);
+});
+
+drawerCopyInviteBtn.addEventListener("click", () => {
+  copyInviteLink(drawerCopyInviteBtn, activeRoomCode || hostRoomCode);
+});
+
+mpCreateOfferBtn.addEventListener("click", async () => {
+  if (isLaunching) return;
+  mpCreateOfferBtn.disabled = true;
+  try {
+    destroyActiveMp();
+    const mp = createMpInstance();
+    activeMp = mp;
+    activeRoomCode = hostRoomCode;
+    mpStatusText.textContent = "Taklif kodi yaratilmoqda...";
+    const offer = await mp.createManualOffer({
+      map: startMapSelect.value,
+      hostName: playerNameInput.value.trim() || "GameCloud"
+    });
+    mpManualOfferOut.value = offer;
+    mpManualOfferOut.select?.();
+    manualHostReady = true;
+    mpStatusText.textContent = "Taklif kodi tayyor! Do‘stingizga yuboring va javob kodini kiriting.";
+  } catch (err) {
+    destroyActiveMp();
+    mpStatusText.textContent = `Xato: ${err?.message || err}`;
+  } finally {
+    mpCreateOfferBtn.disabled = false;
+  }
+});
+
+mpApplyAnswerBtn.addEventListener("click", async () => {
+  const answer = mpManualAnswerInput.value.trim();
+  if (!answer || !activeMp) {
+    mpStatusText.textContent = "Avval taklif kodi yarating va javob kodini kiriting.";
+    return;
+  }
+  mpApplyAnswerBtn.disabled = true;
+  try {
+    await activeMp.applyManualAnswer(answer);
+    mpStatusText.textContent = "Javob kodi qabul qilindi! Endi o‘yinni boshlang.";
+  } catch (err) {
+    mpStatusText.textContent = `Xato: ${err?.message || err}`;
+  } finally {
+    mpApplyAnswerBtn.disabled = false;
+  }
+});
+
+mpAcceptOfferBtn.addEventListener("click", async () => {
+  const offer = mpManualOfferInput.value.trim();
+  if (!offer || isLaunching) {
+    mpStatusText.textContent = "Host taklif kodini kiriting.";
+    return;
+  }
+  mpAcceptOfferBtn.disabled = true;
+  try {
+    destroyActiveMp();
+    const mp = createMpInstance();
+    activeMp = mp;
+    activeRoomCode = "Qo‘lda";
+    mpStatusText.textContent = "Javob kodi yaratilmoqda...";
+    const res = await mp.acceptManualOffer(offer);
+    mpManualAnswerOut.value = res.answerCode;
+    mpManualAnswerOut.select?.();
+    manualJoinInfo = {
+      map: res.map || "de_dust2",
+      hostIp: "127.0.0.1",
+      hostPort: 27015
+    };
+    mpStatusText.textContent = "Javob kodini Hostga yuboring, so‘ng O‘ynash tugmasini bosing.";
+  } catch (err) {
+    destroyActiveMp();
+    mpStatusText.textContent = `Xato: ${err?.message || err}`;
+  } finally {
+    mpAcceptOfferBtn.disabled = false;
+  }
 });
 
 closeMobileSettingsBtn.addEventListener("click", () => {
@@ -1271,11 +1626,13 @@ cacheList.addEventListener("click", async (e) => {
 });
 
 quitXashBtn.addEventListener("click", () => {
+  destroyActiveMp();
   xashLauncher?.quit();
   if (hasBootedEngine) {
     const u = new URL(window.location.href);
     u.searchParams.set("play", "cs16");
     u.searchParams.set("mode", currentMode);
+    u.searchParams.delete("join");
     window.location.replace(u.toString());
   } else {
     setLaunchOverlayVisible(true);
@@ -1308,9 +1665,14 @@ const urlMap = urlParams.get("map");
 if (urlMap && Array.from(startMapSelect.options).some((o) => o.value === urlMap)) {
   startMapSelect.value = urlMap;
 }
+const urlJoinCode = (urlParams.get("join") || "").trim().toUpperCase();
+if (urlJoinCode) {
+  mpJoinCodeInput.value = urlJoinCode;
+  setMpMode("join");
+}
 loadNetworkInfo();
 appendConsoleLog("GameCloud tayyor.");
 
-if (urlParams.get("play") === "cs16") {
+if (urlParams.get("play") === "cs16" || urlJoinCode) {
   openCs16Modal();
 }

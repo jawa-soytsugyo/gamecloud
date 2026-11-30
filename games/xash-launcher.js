@@ -40,6 +40,18 @@ function toOwnedUint8Array(b) {
 }
 
 const GRAPHICS_PRESETS = {
+  potato: {
+    maxSize: "128",
+    anisotropy: "1",
+    decals: "0",
+    dynamic: "0",
+    detail: "0",
+    minModels: "1",
+    hiModels: "0",
+    lowEnd: true,
+    potato: true,
+    resW: 426
+  },
   ultra: {
     maxSize: "256",
     anisotropy: "1",
@@ -49,6 +61,7 @@ const GRAPHICS_PRESETS = {
     minModels: "1",
     hiModels: "0",
     lowEnd: true,
+    potato: false,
     resW: 480
   },
   fast: {
@@ -60,6 +73,7 @@ const GRAPHICS_PRESETS = {
     minModels: "1",
     hiModels: "0",
     lowEnd: true,
+    potato: false,
     resW: 640
   },
   balanced: {
@@ -71,6 +85,7 @@ const GRAPHICS_PRESETS = {
     minModels: "0",
     hiModels: "1",
     lowEnd: false,
+    potato: false,
     resW: 800
   },
   high: {
@@ -82,6 +97,7 @@ const GRAPHICS_PRESETS = {
     minModels: "0",
     hiModels: "1",
     lowEnd: false,
+    potato: false,
     resW: 960
   },
   pc: {
@@ -93,6 +109,7 @@ const GRAPHICS_PRESETS = {
     minModels: "0",
     hiModels: "1",
     lowEnd: false,
+    potato: false,
     resW: 1024
   }
 };
@@ -130,9 +147,9 @@ function patchConfigCfg(bytes, quality = "balanced") {
   text = text.replace(/^volume\s+"[^"]*"/gim, 'volume "0.85"');
   text = text.replace(/^bgmvolume\s+"[^"]*"/gim, 'bgmvolume "0.5"');
   text = text.replace(/^suitvolume\s+"[^"]*"/gim, 'suitvolume "0.5"');
-  text = text.replace(/^_snd_mixahead\s+"[^"]*"/gim, '_snd_mixahead "0.25"');
+  text = text.replace(/^_snd_mixahead\s+"[^"]*"/gim, '_snd_mixahead "0.08"');
   if (!/^_snd_mixahead\b/im.test(text)) {
-    text += '\n_snd_mixahead "0.25"\n';
+    text += '\n_snd_mixahead "0.08"\n';
   }
   text = text.replace(/^voice_enable\s+"[^"]*"/gim, 'voice_enable "0"');
   text = text.replace(/^voice_forcemicrecord\s+"[^"]*"/gim, 'voice_forcemicrecord "0"');
@@ -152,7 +169,7 @@ function patchUserConfigCfg(bytes, quality = "balanced") {
   text = text.replace(/^gl_picmip\s+.*$/gim, "");
   text = text.replace(/^gl_playermip\s+.*$/gim, "");
   text = text.replace(/^gl_texturemode\s+.*$/gim, "");
-  text = text.replace(/^_snd_mixahead\s+.*$/gim, '_snd_mixahead "0.25"');
+  text = text.replace(/^_snd_mixahead\s+.*$/gim, '_snd_mixahead "0.08"');
   text = text.replace(/gl_max_size\s+"[^"]*"/gi, `gl_max_size "${maxSize}"`);
   text = text.replace(/gl_keeptjunctions\s+"[^"]*"/gi, 'gl_keeptjunctions "1"');
   text = text.replace(/fastsprites\s+"[^"]*"/gi, 'fastsprites "0"');
@@ -182,6 +199,7 @@ export class XashLauncher {
     this.touchLookEnabled = false;
     this.virtualFinger = null;
     this.audioContext = null;
+    this.multiplayerNet = null;
     this._cursorObserver = null;
     this._resizeObserver = null;
     this._lastCursor = null;
@@ -304,9 +322,13 @@ export class XashLauncher {
       renderHeight = null,
       quality = "balanced",
       mobileMode = false,
-      lowRamMode = false
+      lowRamMode = false,
+      multiplayerNet = null,
+      multiplayerRole = "solo",
+      connectAddress = "10.10.0.1:27015"
     } = config;
     this.audioContext = audioContext;
+    this.multiplayerNet = multiplayerNet;
 
     if (!unpacked || unpacked.files.size === 0 || !unpacked.hasCstrike || !unpacked.hasValve) {
       this.onStatus("Fayllar yetarli emas");
@@ -349,7 +371,7 @@ export class XashLauncher {
     this._launchWidth = renderW;
     this._updateCanvasMetrics();
 
-    const { maxSize, anisotropy, decals, dynamic, detail, minModels, hiModels, lowEnd } =
+    const { maxSize, anisotropy, decals, dynamic, detail, minModels, hiModels, lowEnd, potato } =
       getGraphicsSettingsForQuality(quality);
     const startingInMenu = !startMap || startMap === "menu";
     const parsedBots = Math.max(0, Math.min(30, Number(botCount) || 0));
@@ -364,6 +386,8 @@ export class XashLauncher {
       String(renderH),
       "-game",
       "cstrike",
+      "-maxplayers",
+      maxPlayers,
       "+_vgui_menus",
       "0",
       "+name",
@@ -371,13 +395,13 @@ export class XashLauncher {
       "+hostname",
       "GameCloud",
       "+bot_quota",
-      String(parsedBots),
+      String(multiplayerRole === "client" ? 0 : parsedBots),
       "+bot_difficulty",
       String(parsedDifficulty),
       "+bot_join_after_player",
       "1",
       "+bot_auto_vacate",
-      "1",
+      parsedBots >= 20 ? "0" : "1",
       "+mp_autoteambalance",
       "1",
       "+mp_limitteams",
@@ -406,7 +430,7 @@ export class XashLauncher {
       "+volume",
       "0.85",
       "+_snd_mixahead",
-      "0.25",
+      "0.08",
       "+voice_enable",
       "0",
       "+voice_forcemicrecord",
@@ -500,11 +524,30 @@ export class XashLauncher {
         "+cl_weapon_wallpuff",
         "0",
         "+cl_corpsestay",
-        lowEnd ? "5" : "20"
+        potato ? "0" : lowEnd ? "5" : "20"
       );
     }
 
-    if (quality === "ultra") {
+    if (potato) {
+      args.push(
+        "+violence_ablood",
+        "0",
+        "+violence_hblood",
+        "0",
+        "+violence_agibs",
+        "0",
+        "+violence_hgibs",
+        "0",
+        "+r_drawparticles",
+        "0",
+        "+r_drawtracers",
+        "0",
+        "+cl_corpsestay",
+        "0",
+        "+cl_showfps",
+        "1"
+      );
+    } else if (quality === "ultra") {
       args.push(
         "+violence_ablood",
         "0",
@@ -519,7 +562,22 @@ export class XashLauncher {
       );
     }
 
-    if (!startingInMenu) {
+    if (multiplayerRole === "host") {
+      args.push(
+        "+sv_lan",
+        "0",
+        "+public",
+        "1",
+        "+port",
+        "27015",
+        "+sv_allowdownload",
+        "0",
+        "+sv_allowupload",
+        "0"
+      );
+    }
+
+    if (!startingInMenu && multiplayerRole !== "client") {
       args.push("+map", startMap);
     }
 
@@ -548,6 +606,12 @@ export class XashLauncher {
         // Let Xash3D/SDL2 manage pointer lock natively so menus (Create game -> Ok) never lose cursor!
         elementPointerLock: false,
         ...(preloadedSDL2 ? { SDL2: preloadedSDL2 } : {}),
+        ...(multiplayerNet
+          ? {
+              recvfrom: (...a) => multiplayerNet.recvfrom(...a),
+              sendto: (...a) => multiplayerNet.sendto(...a)
+            }
+          : {}),
         dynamicLibraries: [
           "filesystem_stdio.wasm",
           "libref_gles3compat.wasm",
@@ -625,6 +689,10 @@ export class XashLauncher {
             );
           }
 
+          if (selfRef.multiplayerNet) {
+            selfRef.multiplayerNet.init(this);
+          }
+
           fs.chdir("/rodir");
           selfRef.running = true;
           selfRef.touchLookEnabled = Boolean(mobileMode && !startingInMenu);
@@ -640,8 +708,16 @@ export class XashLauncher {
                 selfRef._installInvisibleLookZone();
               }
               selfRef.onReady();
+              if (multiplayerRole === "client" && connectAddress) {
+                selfRef.sendCommand(`connect ${connectAddress}`);
+                setTimeout(() => {
+                  if (selfRef.running && !selfRef.inGame) {
+                    selfRef.sendCommand(`connect ${connectAddress}`);
+                  }
+                }, 2000);
+              }
             }
-          }, 250);
+          }, 300);
         },
         onAbort: (reason) => {
           selfRef.running = false;
@@ -660,7 +736,7 @@ export class XashLauncher {
         print: (line) => {
           const msg = String(line);
           this.onLog(msg);
-          if (/Spawn Server:|level loaded at|Custom resource propagation complete|Scoring will not start/i.test(msg)) {
+          if (/Spawn Server:|level loaded at|Custom resource propagation complete|Scoring will not start|R_GenerateVBO:|overviews\//i.test(msg)) {
             if (!this.inGame) {
               this.inGame = true;
               this._updateCanvasMetrics();
@@ -860,16 +936,17 @@ export class XashLauncher {
   /**
    * Applies live anti-lag graphics cvars mid-game without restarting the match.
    * Uses only verified Xash3D GLES3 cvars that update cleanly without breaking textures.
-   * @param {"ultra" | "fast" | "balanced" | "high" | "pc"} quality
+   * @param {"potato" | "ultra" | "fast" | "balanced" | "high" | "pc"} quality
    */
   applyLivePerformancePreset(quality) {
     if (!this.running) return;
-    const { anisotropy, decals, dynamic, minModels, hiModels, lowEnd, resW } =
+    const { maxSize, anisotropy, decals, dynamic, minModels, hiModels, lowEnd, potato, resW } =
       getGraphicsSettingsForQuality(quality);
     const launchW = this._launchWidth || this.canvas?.width || 1024;
-    const vidScale = Math.max(0.5, Math.min(1.0, resW / launchW)).toFixed(2);
+    const vidScale = Math.max(0.35, Math.min(1.0, resW / launchW)).toFixed(2);
     const fx = lowEnd ? "0" : "1";
     this.sendCommand(`vid_scale "${vidScale}"`);
+    this.sendCommand(`gl_max_size "${maxSize}"`);
     this.sendCommand(`gl_anisotropy "${anisotropy}"`);
     this.sendCommand(`cl_himodels "${hiModels}"`);
     this.sendCommand(`cl_minmodels "${minModels}"`);
@@ -878,11 +955,30 @@ export class XashLauncher {
     this.sendCommand(`cl_gunsmoke "${fx}"`);
     this.sendCommand(`cl_weapon_sparks "${fx}"`);
     this.sendCommand(`cl_weapon_wallpuff "${fx}"`);
+    this.sendCommand(`r_drawparticles "${potato ? "0" : "1"}"`);
+    this.sendCommand(`r_drawtracers "${potato ? "0" : "1"}"`);
     this.sendCommand(`mp_decals "${decals}"`);
     this.sendCommand(`r_decals "${decals}"`);
-    if (quality === "ultra") {
+    if (potato) {
+      this.sendCommand("violence_ablood 0");
+      this.sendCommand("violence_hblood 0");
+      this.sendCommand("violence_agibs 0");
+      this.sendCommand("violence_hgibs 0");
+      this.sendCommand("cl_corpsestay 0");
+      this.sendCommand("cl_showfps 1");
+    } else if (quality === "ultra") {
+      this.sendCommand("violence_ablood 0");
+      this.sendCommand("violence_hblood 0");
+      this.sendCommand("violence_agibs 0");
+      this.sendCommand("violence_hgibs 0");
+      this.sendCommand("cl_corpsestay 5");
       this.sendCommand("cl_showfps 1");
     } else {
+      this.sendCommand("violence_ablood 1");
+      this.sendCommand("violence_hblood 1");
+      this.sendCommand("violence_agibs 1");
+      this.sendCommand("violence_hgibs 1");
+      this.sendCommand(`cl_corpsestay "${lowEnd ? "5" : "20"}"`);
       this.sendCommand("cl_showfps 0");
     }
   }
@@ -925,6 +1021,8 @@ export class XashLauncher {
       // Ignore
     }
     this.sendCommand("quit");
+    this.multiplayerNet?.destroy?.();
+    this.multiplayerNet = null;
     this.running = false;
     this.onStatus("To‘xtatilgan");
   }

@@ -9,7 +9,7 @@
   <title>GameCloud — Brauzer O‘yin Platformasi</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='14' fill='%2308101f'%3EGC%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=gyro6" />
+  <link rel="stylesheet" href="style.css?v=mp7" />
 </head>
 <body>
   <header class="topbar">
@@ -139,6 +139,7 @@
         </div>
 
         <div class="modal-actions">
+          <button class="btn btn-ghost btn-sm" id="pcSettingsBtn" type="button">⚙ Sozlamalar</button>
           <button class="btn btn-ghost btn-sm" id="toggleMobileHudBtn" type="button">Tugmalar: O‘chiq</button>
           <button class="btn btn-ghost btn-sm" id="editHudBtn" type="button">Joylashuv</button>
           <button class="btn btn-ghost btn-sm" id="toggleGyroPanelBtn" type="button">Giroskop</button>
@@ -224,6 +225,17 @@
                   <button class="btn btn-ghost btn-sm" id="closeMobileSettingsBtn" type="button">Yopish</button>
                 </div>
 
+                <div class="m-section hidden" id="drawerMpInfo">
+                  <div class="m-section-row">
+                    <strong>Multiplayer Xona</strong>
+                    <span class="mp-code-pill" id="drawerRoomCode">GC----</span>
+                  </div>
+                  <div class="m-section-row">
+                    <span id="drawerPeerCount">Do‘stlar: 0</span>
+                    <button class="btn btn-primary btn-sm" id="drawerCopyInviteBtn" type="button">Havolani nusxalash</button>
+                  </div>
+                </div>
+
                 <div class="m-section">
                   <div class="m-section-row">
                     <strong>Giroskop</strong>
@@ -242,10 +254,11 @@
                 </div>
 
                 <div class="m-section">
-                  <div class="m-section-row"><strong>Tezlik (Kuchsiz tel / PC uchun)</strong></div>
-                  <div class="m-btn-grid">
-                    <button class="btn btn-ghost btn-sm" data-perf="ultra" type="button">⚡ Ultra-yengil</button>
-                    <button class="btn btn-ghost btn-sm" data-perf="balanced" type="button">⚖ Muvozanat</button>
+                  <div class="m-section-row"><strong>Tezlik / Grafika</strong></div>
+                  <div class="m-btn-grid m-btn-grid-4">
+                    <button class="btn btn-ghost btn-sm" data-perf="potato" type="button">🥔 Eng kuchsiz</button>
+                    <button class="btn btn-ghost btn-sm" data-perf="ultra" type="button">⚡ Ultra</button>
+                    <button class="btn btn-ghost btn-sm" data-perf="balanced" type="button">⚖ Standart</button>
                     <button class="btn btn-ghost btn-sm" data-perf="high" type="button">✨ Yuqori</button>
                   </div>
                 </div>
@@ -305,6 +318,55 @@
                   O‘yin fayllari bir marta qurilmangizga saqlanadi va brauzer ichida ishga tushadi.
                 </p>
 
+                <div class="mp-mode-tabs" role="tablist" aria-label="O‘yin rejimi">
+                  <button class="mp-tab active" data-mp-mode="solo" type="button" role="tab" aria-selected="true">🎮 Yakka (Botlar)</button>
+                  <button class="mp-tab" data-mp-mode="host" type="button" role="tab" aria-selected="false">🌐 Xona yaratish</button>
+                  <button class="mp-tab" data-mp-mode="join" type="button" role="tab" aria-selected="false">🔗 Do‘stga ulanish</button>
+                </div>
+
+                <div class="mp-panel hidden" id="mpPanel">
+                  <div id="mpHostBox">
+                    <div class="mp-row">
+                      <span class="mp-label">Xona kodi: <strong class="mp-code-pill" id="mpRoomCodeBadge">GC----</strong></span>
+                      <button class="btn btn-primary btn-sm" id="mpCopyLinkBtn" type="button">Havolani nusxalash</button>
+                    </div>
+                    <details class="mp-manual-details" id="mpHostManualDetails">
+                      <summary>Qo‘lda kod orqali ulash</summary>
+                      <div class="mp-manual-body">
+                        <div class="mp-row">
+                          <button class="btn btn-ghost btn-sm" id="mpCreateOfferBtn" type="button">Taklif kodi yaratish</button>
+                          <input type="text" id="mpManualOfferOut" readonly placeholder="Taklif kodi shu yerda chiqadi" />
+                        </div>
+                        <div class="mp-row">
+                          <input type="text" id="mpManualAnswerInput" placeholder="Do‘st yuborgan javob kodini kiriting" />
+                          <button class="btn btn-ghost btn-sm" id="mpApplyAnswerBtn" type="button">Javob kodini kiritish</button>
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+
+                  <div class="hidden" id="mpJoinBox">
+                    <div class="mp-row">
+                      <label class="mp-label" for="mpJoinCodeInput">Xona kodi:</label>
+                      <input type="text" class="mp-code-input" id="mpJoinCodeInput" maxlength="12" placeholder="Masalan: GC4829" autocomplete="off" />
+                    </div>
+                    <details class="mp-manual-details" id="mpJoinManualDetails">
+                      <summary>Qo‘lda kod orqali ulash</summary>
+                      <div class="mp-manual-body">
+                        <div class="mp-row">
+                          <input type="text" id="mpManualOfferInput" placeholder="Host taklif kodini qo‘ying" />
+                          <button class="btn btn-ghost btn-sm" id="mpAcceptOfferBtn" type="button">Javob yaratish</button>
+                        </div>
+                        <div class="mp-row">
+                          <input type="text" id="mpManualAnswerOut" readonly placeholder="Javob kodi shu yerda chiqadi (Hostga yuboring)" />
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+
+                  <p class="mp-status-text" id="mpStatusText"></p>
+                </div>
+
                 <div class="launch-options">
                   <div class="opt-field">
                     <label for="playerNameInput">O‘yinchi nomi</label>
@@ -325,6 +387,7 @@
                   <div class="opt-field">
                     <label for="qualitySelect">Protsessor / Grafika</label>
                     <select id="qualitySelect">
+                      <option value="potato">🥔 Eng kuchsiz PC/Tel — 426×240 (maksimal FPS)</option>
                       <option value="ultra">⚡ Ultra-yengil (3GB RAM) — 480×270</option>
                       <option value="fast">Tez (Yengil, 60 FPS) — 640×360</option>
                       <option value="balanced">Muvozanat — 800×450</option>
@@ -420,7 +483,7 @@
     </div>
   </div>
 
-  <script src="./vendor/cs16-wasm/xash-cs.js?v=audio2"></script>
-  <script type="module" src="app.js?v=gyro6"></script>
+  <script src="./vendor/cs16-wasm/xash-cs.js?v=mp7"></script>
+  <script type="module" src="app.js?v=mp7"></script>
 </body>
 </html>
