@@ -5,7 +5,11 @@
   "main": "app.js",
   "scripts": {
     "dev": "node server.mjs",
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "cf:login": "node deploy-cf.mjs --login",
+    "cf:whoami": "wrangler whoami",
+    "cf:dry-run": "node deploy-cf.mjs --dry-run",
+    "cf:deploy": "node deploy-cf.mjs"
   },
   "keywords": [],
   "author": "",
@@ -15,5 +19,8 @@
     "fflate": "^0.8.3",
     "xash-cs-demo": "^1.0.0",
     "xash3d-fwgs": "^1.2.2"
+  },
+  "devDependencies": {
+    "wrangler": "^4.169.1"
   }
 }
