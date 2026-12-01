@@ -158,7 +158,7 @@ function upsertCvar(text, name, value) {
 }
 
 const USERCONFIG_STRIP_RE =
-  /^\s*(?:fps_max|mp_decals|r_decals|r_dynamic|r_shadows|cl_shadows|cl_weather|max_shells|max_smokepuffs|cl_corpsestay|cl_showfps|hud_fastswitch|cl_righthand|cl_dynamiccrosshair|ex_interp|sv_aim|sensitivity|gl_picmip|gl_playermip|gl_texturemode|gl_max_size|gl_keeptjunctions|fastsprites|cl_himodels|cl_minmodels|_snd_mixahead)\b.*$/gim;
+  /^\s*(?:fps_max|mp_decals|r_decals|r_dynamic|r_shadows|cl_shadows|cl_weather|max_shells|max_smokepuffs|cl_corpsestay|cl_showfps|hud_fastswitch|cl_righthand|cl_dynamiccrosshair|ex_interp|sv_aim|sensitivity|zoom_sensitivity_ratio|gl_picmip|gl_playermip|gl_texturemode|gl_max_size|gl_keeptjunctions|fastsprites|cl_himodels|cl_minmodels|_snd_mixahead)\b.*$/gim;
 
 /**
  * Cleans Windows GSClient config.cfg settings that conflict with browser Xash3D
@@ -206,6 +206,7 @@ function patchConfigCfg(bytes, options = {}) {
   text = upsertCvar(text, "brightness", "1.0");
   text = upsertCvar(text, "cl_righthand", rightHand ? "1" : "0");
   text = upsertCvar(text, "sensitivity", String(sens));
+  text = upsertCvar(text, "zoom_sensitivity_ratio", "0.85");
 
   return new TextEncoder().encode(text);
 }
@@ -250,6 +251,7 @@ function patchUserConfigCfg(bytes, options = {}) {
     `cl_corpsestay "${corpsestay}"`,
     `cl_showfps "${showFps ? 1 : 0}"`,
     `sensitivity "${sens}"`,
+    'zoom_sensitivity_ratio "0.85"',
     `gl_max_size "${maxSize}"`,
     'gl_keeptjunctions "1"',
     'fastsprites "0"',
@@ -569,14 +571,16 @@ export class XashLauncher {
       "+touch_nonlinear_look",
       "0",
       "+touch_yaw",
-      "180",
+      "125",
       "+touch_pitch",
-      "135",
+      "95",
       "+m_rawinput",
       "1",
       "+mlook",
       "+sensitivity",
       String(parsedSensitivity),
+      "+zoom_sensitivity_ratio",
+      "0.85",
       "+hud_fastswitch",
       "1",
       "+cl_righthand",
@@ -1043,8 +1047,8 @@ export class XashLauncher {
     this._installInvisibleLookZone();
     this.sendCommand("touch_in_menu 0", true);
     this.sendCommand("touch_nonlinear_look 0", true);
-    this.sendCommand("touch_yaw 180", true);
-    this.sendCommand("touch_pitch 135", true);
+    this.sendCommand("touch_yaw 125", true);
+    this.sendCommand("touch_pitch 95", true);
     setTimeout(() => {
       if (this.running && this.touchLookEnabled) {
         this._installInvisibleLookZone();

@@ -1,6 +1,6 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
-import { XashLauncher } from "./games/xash-launcher.js?v=real10";
-import { MobileControlsManager } from "./games/mobile-controls.js?v=real10";
+import { XashLauncher } from "./games/xash-launcher.js?v=scope11";
+import { MobileControlsManager } from "./games/mobile-controls.js?v=scope11";
 import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=cf9";
 
 const BASE_PACK = {
@@ -976,6 +976,9 @@ function ensureMobileControls() {
         if (cmd === "buy" || cmd === "chooseteam" || cmd === "radio1") {
           numpadBar?.classList.remove("hidden");
           quickNumPadBtn?.classList.add("active");
+        } else if (cmd === "+attack" || cmd === "+attack2") {
+          numpadBar?.classList.add("hidden");
+          quickNumPadBtn?.classList.remove("active");
         }
       },
       sendLookDelta: (dx, dy) => xashLauncher?.sendLookDelta(dx, dy),

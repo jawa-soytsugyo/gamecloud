@@ -1,4 +1,4 @@
-const LAYOUT_STORAGE_KEY = "gamecloud_hud_layout_v2";
+const LAYOUT_STORAGE_KEY = "gamecloud_hud_layout_v3";
 const GYRO_STORAGE_KEY = "gamecloud_gyro_prefs_v1";
 const TOUCH_PREFS_STORAGE_KEY = "gamecloud_touch_prefs_v1";
 
@@ -9,7 +9,7 @@ export const DEFAULT_CONTROLS = [
   { id: "joystick", label: "Harakat", type: "joystick", x: 14, y: 74, size: 124, opacity: 0.78, visible: true },
   { id: "fire", label: "OTISH", type: "hold", cmdDown: "+attack", cmdUp: "-attack", aimDrag: true, style: "fire", x: 89, y: 72, size: 74, opacity: 0.88, visible: true },
   { id: "fireLeft", label: "OTISH", type: "hold", cmdDown: "+attack", cmdUp: "-attack", style: "fire", x: 11, y: 34, size: 64, opacity: 0.82, visible: false },
-  { id: "scope", label: "ZOOM", type: "hold", cmdDown: "+attack2", cmdUp: "-attack2", x: 89, y: 48, size: 58, opacity: 0.8, visible: true },
+  { id: "scope", label: "ZOOM", type: "pulse", cmdDown: "+attack2", cmdUp: "-attack2", pulseMs: 105, aimDrag: true, x: 89, y: 48, size: 58, opacity: 0.8, visible: true },
   { id: "jump", label: "SAKRASH", type: "hold", cmdDown: "+jump", cmdUp: "-jump", x: 78, y: 80, size: 56, opacity: 0.8, visible: true },
   { id: "crouch", label: "O‘TIR", type: "toggle", cmdDown: "+duck", cmdUp: "-duck", x: 69, y: 82, size: 52, opacity: 0.78, visible: true },
   { id: "walk", label: "SEKIN", type: "toggle", cmdDown: "+speed", cmdUp: "-speed", x: 9, y: 52, size: 46, opacity: 0.76, visible: true },
@@ -25,7 +25,7 @@ export const DEFAULT_CONTROLS = [
   { id: "use", label: "E", type: "hold", cmdDown: "+use", cmdUp: "-use", x: 81, y: 36, size: 50, opacity: 0.78, visible: true },
   { id: "drop", label: "G", type: "cmd", cmd: "drop", x: 73, y: 36, size: 46, opacity: 0.74, visible: true },
   { id: "team", label: "JAMOA", type: "cmd", cmd: "chooseteam", x: 9, y: 40, size: 50, opacity: 0.78, visible: true },
-  { id: "score", label: "TAB", type: "hold", cmdDown: "+showscores", cmdUp: "-showscores", x: 50, y: 12, size: 44, opacity: 0.72, visible: true },
+  { id: "score", label: "TAB", type: "hold", cmdDown: "+showscores", cmdUp: "-showscores", x: 21, y: 18, size: 44, opacity: 0.72, visible: true },
   { id: "radio", label: "RADIO", type: "cmd", cmd: "radio1", x: 9, y: 26, size: 46, opacity: 0.72, visible: false },
   { id: "flashlight", label: "F", type: "cmd", cmd: "impulse 100", x: 76, y: 18, size: 44, opacity: 0.72, visible: false },
   { id: "spray", label: "T", type: "cmd", cmd: "impulse 201", x: 68, y: 18, size: 44, opacity: 0.72, visible: false }
@@ -91,6 +91,9 @@ export class MobileControlsManager {
     // Multi-touch refcounted held states (prevents stuck fire/scope/jump and 4-finger claw conflicts)
     this.activeAdsControls = new Set();
     this.heldCmdSources = new Map(); // cmdUp -> Set<ctrlId>
+    this._pulseTimers = new Map(); // cmdUp -> timeoutId
+    this._pulsePending = new Map(); // cmdUp -> timeoutId
+    this._scopeAdsUntil = 0;
 
     this.toggleStates = new Map(); // ctrlId -> boolean
     this.moveState = { forward: false, back: false, left: false, right: false };
@@ -273,6 +276,9 @@ export class MobileControlsManager {
     if (ctrl.id === "fire" || ctrl.id === "fireLeft" || ctrl.id === "scope") {
       this.activeAdsControls.add(ctrl.id);
     }
+    if (ctrl.id === "fire" || ctrl.id === "fireLeft") {
+      this.onCommand?.(ctrl.cmdDown);
+    }
     let set = this.heldCmdSources.get(ctrl.cmdUp);
     if (!set) {
       set = new Set();
@@ -287,12 +293,54 @@ export class MobileControlsManager {
 
   _releaseHoldControl(ctrl) {
     this.activeAdsControls.delete(ctrl.id);
+    if (ctrl.id === "fire" || ctrl.id === "fireLeft") {
+      this._scopeAdsUntil = 0;
+    }
     const set = this.heldCmdSources.get(ctrl.cmdUp);
     if (!set) return;
     set.delete(ctrl.id);
     if (set.size === 0) {
       this.heldCmdSources.delete(ctrl.cmdUp);
       this.sendCommand(ctrl.cmdUp);
+    }
+  }
+
+  _triggerPulseControl(ctrl) {
+    const cmdDown = ctrl.cmdDown;
+    const cmdUp = ctrl.cmdUp;
+    const pulseMs = ctrl.pulseMs || 105;
+    this.onCommand?.(cmdDown);
+
+    const schedulePulse = () => {
+      this.sendCommand(cmdDown);
+      const upId = setTimeout(() => {
+        this._pulseTimers.delete(cmdUp);
+        this.sendCommand(cmdUp);
+      }, pulseMs);
+      this._pulseTimers.set(cmdUp, upId);
+    };
+
+    const pendingTimer = this._pulsePending.get(cmdUp);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this._pulsePending.delete(cmdUp);
+    }
+
+    const existingTimer = this._pulseTimers.get(cmdUp);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this._pulseTimers.delete(cmdUp);
+      this.sendCommand(cmdUp);
+    }
+
+    if (existingTimer || pendingTimer) {
+      const delayId = setTimeout(() => {
+        this._pulsePending.delete(cmdUp);
+        schedulePulse();
+      }, 25);
+      this._pulsePending.set(cmdUp, delayId);
+    } else {
+      schedulePulse();
     }
   }
 
@@ -314,6 +362,16 @@ export class MobileControlsManager {
       this.sendCommand(cmdUp);
     }
     this.heldCmdSources.clear();
+    for (const timerId of this._pulsePending.values()) {
+      clearTimeout(timerId);
+    }
+    this._pulsePending.clear();
+    for (const [cmdUp, timerId] of this._pulseTimers.entries()) {
+      clearTimeout(timerId);
+      this.sendCommand(cmdUp);
+    }
+    this._pulseTimers.clear();
+    this._scopeAdsUntil = 0;
     this.activeAdsControls.clear();
     this.activeLookPointerId = null;
     this._activeLookSources.clear();
@@ -541,7 +599,13 @@ export class MobileControlsManager {
       if (ctrl.type === "cmd") {
         this.sendCommand(ctrl.cmd);
         this.onCommand?.(ctrl.cmd);
+        if (ctrl.id === "lastinv" || ctrl.id === "buy" || ctrl.id.startsWith("slot")) {
+          this._scopeAdsUntil = 0;
+        }
       } else if (ctrl.type === "tap") {
+        if (ctrl.id === "reload") {
+          this._scopeAdsUntil = 0;
+        }
         this.sendCommand(ctrl.cmdDown);
         setTimeout(() => this.sendCommand(ctrl.cmdUp), 110);
       } else if (ctrl.type === "toggle") {
@@ -552,10 +616,18 @@ export class MobileControlsManager {
         this.sendCommand(next ? ctrl.cmdDown : ctrl.cmdUp);
       } else if (ctrl.type === "hold") {
         this._pressHoldControl(ctrl);
+      } else if (ctrl.type === "pulse") {
+        this._triggerPulseControl(ctrl);
+        if (ctrl.aimDrag) {
+          this.activeAdsControls.add(ctrl.id);
+        }
+        if (ctrl.id === "scope") {
+          this._scopeAdsUntil = performance.now() + 8000;
+        }
       }
 
       if (ctrl.aimDrag) {
-        this._beginLookSource("fire");
+        this._beginLookSource(ctrl.id);
       }
     });
 
@@ -575,9 +647,11 @@ export class MobileControlsManager {
       el.classList.remove("hud-active");
       if (ctrl.type === "hold") {
         this._releaseHoldControl(ctrl);
+      } else if (ctrl.type === "pulse" && ctrl.aimDrag) {
+        this.activeAdsControls.delete(ctrl.id);
       }
       if (ctrl.aimDrag) {
-        this._endLookSource("fire");
+        this._endLookSource(ctrl.id);
       }
     };
 
@@ -813,7 +887,7 @@ export class MobileControlsManager {
 
     this._onDeviceMotion = (e) => {
       if (!this.gyroActive || this.editMode) return;
-      if (this.gyroPrefs.onlyAds && this.activeAdsControls.size === 0) {
+      if (this.gyroPrefs.onlyAds && this.activeAdsControls.size === 0 && performance.now() >= this._scopeAdsUntil) {
         this.lastMotionTime = 0;
         return;
       }
@@ -875,7 +949,7 @@ export class MobileControlsManager {
 
     this._onDeviceOrientation = (e) => {
       if (!this.gyroActive || this.editMode || this._gotMotionRate) return;
-      if (this.gyroPrefs.onlyAds && this.activeAdsControls.size === 0) {
+      if (this.gyroPrefs.onlyAds && this.activeAdsControls.size === 0 && performance.now() >= this._scopeAdsUntil) {
         this._hasLastOrientation = false;
         return;
       }
