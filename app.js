@@ -1,6 +1,6 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
-import { XashLauncher } from "./games/xash-launcher.js?v=mp8";
-import { MobileControlsManager } from "./games/mobile-controls.js?v=gyro6";
+import { XashLauncher } from "./games/xash-launcher.js?v=real10";
+import { MobileControlsManager } from "./games/mobile-controls.js?v=real10";
 import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=cf9";
 
 const BASE_PACK = {
@@ -48,6 +48,42 @@ const QUALITY_RESOLUTIONS = {
 
 const PREFS_KEY = "gamecloud_cs16_prefs_v2";
 const LEGACY_PREFS_KEY = "gamecloud_cs16_prefs_v1";
+const CS16_PREFS_KEY = "gamecloud_cs16_prefs_v1";
+const DEFAULT_CS16_PREFS = {
+  mouseSens: 3.0,
+  touchSens: 1.0,
+  showFps: false,
+  rightHand: true
+};
+
+function loadCs16Prefs() {
+  try {
+    const raw = localStorage.getItem(CS16_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_CS16_PREFS };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { ...DEFAULT_CS16_PREFS };
+    const mouseSens = Number(parsed.mouseSens);
+    const touchSens = Number(parsed.touchSens);
+    return {
+      mouseSens: Number.isFinite(mouseSens) && mouseSens > 0 ? mouseSens : DEFAULT_CS16_PREFS.mouseSens,
+      touchSens: Number.isFinite(touchSens) && touchSens > 0 ? touchSens : DEFAULT_CS16_PREFS.touchSens,
+      showFps: typeof parsed.showFps === "boolean" ? parsed.showFps : DEFAULT_CS16_PREFS.showFps,
+      rightHand: typeof parsed.rightHand === "boolean" ? parsed.rightHand : DEFAULT_CS16_PREFS.rightHand
+    };
+  } catch {
+    return { ...DEFAULT_CS16_PREFS };
+  }
+}
+
+let cs16Prefs = loadCs16Prefs();
+
+function saveCs16Prefs() {
+  try {
+    localStorage.setItem(CS16_PREFS_KEY, JSON.stringify(cs16Prefs));
+  } catch {
+    // Ignore
+  }
+}
 
 function detectHardwareProfile() {
   const cores = navigator.hardwareConcurrency || 4;
@@ -191,9 +227,16 @@ const quickGyroBtn = document.getElementById("quickGyroBtn");
 const quickEditHudBtn = document.getElementById("quickEditHudBtn");
 const quickNumPadBtn = document.getElementById("quickNumPadBtn");
 const closeNumpadBtn = document.getElementById("closeNumpadBtn");
+const numAutobuyBtn = document.getElementById("numAutobuyBtn");
 const quickFsBtn = document.getElementById("quickFsBtn");
 
 const closeMobileSettingsBtn = document.getElementById("closeMobileSettingsBtn");
+const touchSensRange = document.getElementById("touchSensRange");
+const touchSensVal = document.getElementById("touchSensVal");
+const mouseSensRange = document.getElementById("mouseSensRange");
+const mouseSensVal = document.getElementById("mouseSensVal");
+const showFpsToggle = document.getElementById("showFpsToggle");
+const rightHandToggle = document.getElementById("rightHandToggle");
 const drawerMpInfo = document.getElementById("drawerMpInfo");
 const drawerRoomCode = document.getElementById("drawerRoomCode");
 const drawerPeerCount = document.getElementById("drawerPeerCount");
@@ -206,6 +249,8 @@ const drawerGyroSensRange = document.getElementById("drawerGyroSensRange");
 const drawerGyroSensVal = document.getElementById("drawerGyroSensVal");
 const drawerGyroHttpsHint = document.getElementById("drawerGyroHttpsHint");
 const drawerCacheTotal = document.getElementById("drawerCacheTotal");
+const drawerBotDiffSelect = document.getElementById("drawerBotDiffSelect");
+const drawerMapSelect = document.getElementById("drawerMapSelect");
 const drawerClearCacheBtn = document.getElementById("drawerClearCacheBtn");
 const drawerToggleHudBtn = document.getElementById("drawerToggleHudBtn");
 const drawerEditHudBtn = document.getElementById("drawerEditHudBtn");
@@ -258,6 +303,7 @@ const xashSendCmdBtn = document.getElementById("xashSendCmdBtn");
 
 // Isolate UI overlay clicks & touches from Emscripten SDL2's handlers without blocking fast touch scrolling
 for (const overlayEl of [hudQuickBar, numpadBar, hudEditorBar, mobileSettingsDrawer, cs16Overlay]) {
+  if (!overlayEl) continue;
   for (const evt of ["mousedown", "mouseup"]) {
     overlayEl.addEventListener(evt, (e) => e.stopPropagation());
   }
@@ -641,15 +687,35 @@ function applyModeDefaults(mode, loadSavedForMode = true) {
   if (!restored) {
     if (isMob) {
       qualitySelect.value = isLowRam || isWeakHw ? "ultra" : "fast";
-      botCountSelect.value = isLowRam || isWeakHw ? "2" : "4";
+      botCountSelect.value = isLowRam ? "2" : "4";
     } else {
       qualitySelect.value = isLowRam ? "ultra" : isWeakHw ? "fast" : "high";
-      botCountSelect.value = isWeakHw ? "4" : "6";
+      botCountSelect.value = isLowRam ? "2" : isWeakHw ? "4" : "6";
     }
   }
 
+  syncCs16PrefsUI();
   refreshCacheUI().catch(() => {});
   updateRotateHint();
+}
+
+function syncDrawerSelects() {
+  if (drawerBotDiffSelect && botDifficultySelect) {
+    drawerBotDiffSelect.value = botDifficultySelect.value;
+  }
+  if (drawerMapSelect && startMapSelect) {
+    drawerMapSelect.value = startMapSelect.value;
+  }
+}
+
+function syncCs16PrefsUI() {
+  if (touchSensRange) touchSensRange.value = String(cs16Prefs.touchSens);
+  if (touchSensVal) touchSensVal.textContent = `${cs16Prefs.touchSens.toFixed(1)}x`;
+  if (mouseSensRange) mouseSensRange.value = String(cs16Prefs.mouseSens);
+  if (mouseSensVal) mouseSensVal.textContent = cs16Prefs.mouseSens.toFixed(1);
+  if (showFpsToggle) showFpsToggle.checked = Boolean(cs16Prefs.showFps);
+  if (rightHandToggle) rightHandToggle.checked = Boolean(cs16Prefs.rightHand);
+  syncDrawerSelects();
 }
 
 function loadSavedPrefs() {
@@ -657,8 +723,8 @@ function loadSavedPrefs() {
 }
 
 function setNumpadVisible(visible) {
-  numpadBar.classList.toggle("hidden", !visible);
-  quickNumPadBtn.classList.toggle("active", Boolean(visible));
+  numpadBar?.classList.toggle("hidden", !visible);
+  quickNumPadBtn?.classList.toggle("active", Boolean(visible));
 }
 
 function updateRotateHint() {
@@ -696,6 +762,24 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+function syncFullscreenKeyboardLock() {
+  if (document.fullscreenElement) {
+    try {
+      navigator.keyboard?.lock?.(["KeyW", "KeyR", "KeyD", "KeyS", "Tab"])?.catch?.(() => {});
+    } catch {
+      // Optional Keyboard Lock API
+    }
+  } else {
+    try {
+      navigator.keyboard?.unlock?.();
+    } catch {
+      // Optional
+    }
+  }
+}
+
+document.addEventListener("fullscreenchange", syncFullscreenKeyboardLock);
+
 async function enterLandscapeFullscreen() {
   try {
     if (!document.fullscreenElement && xashCanvasWrap.requestFullscreen) {
@@ -704,6 +788,7 @@ async function enterLandscapeFullscreen() {
   } catch {
     // Optional on iOS Safari
   }
+  syncFullscreenKeyboardLock();
   if (currentMode === "mobile") {
     try {
       if (screen.orientation?.lock) {
@@ -883,8 +968,14 @@ function ensureMobileControls() {
       editorBarEl: hudEditorBar,
       sendCommand: (cmd) => {
         xashLauncher?.sendCommand(cmd);
-        if (cmd === "chooseteam" || cmd === "buy") {
+        if (cmd === "buy" || cmd === "chooseteam" || cmd === "radio1") {
           setNumpadVisible(true);
+        }
+      },
+      onCommand: (cmd) => {
+        if (cmd === "buy" || cmd === "chooseteam" || cmd === "radio1") {
+          numpadBar?.classList.remove("hidden");
+          quickNumPadBtn?.classList.add("active");
         }
       },
       sendLookDelta: (dx, dy) => xashLauncher?.sendLookDelta(dx, dy),
@@ -892,6 +983,7 @@ function ensureMobileControls() {
       onGyroStatus: syncGyroUI,
       onEditModeChange: () => updateQuickBarVisibility()
     });
+    mobileControls.setTouchSensitivity?.(cs16Prefs.touchSens);
     syncGyroPrefsInputs(mobileControls.gyroPrefs);
   }
   return mobileControls;
@@ -1074,8 +1166,12 @@ async function startRealCs16() {
   const cfg = getActivePackConfig(launchMode);
   let chosenMap = startMapSelect.value;
   const chosenQuality = qualitySelect.value;
-  const chosenBots = botCountSelect.value !== "" ? Number(botCountSelect.value) : isMob ? 2 : 4;
-  const chosenDifficulty = botDifficultySelect.value !== "" ? Number(botDifficultySelect.value) : 1;
+  const chosenBots =
+    botCountSelect.value !== "" ? Number(botCountSelect.value) : HW_PROFILE.isLowRam ? 2 : isMob ? 4 : 6;
+  const chosenDifficulty =
+    botDifficultySelect.value !== ""
+      ? Math.max(0, Math.min(3, Number(botDifficultySelect.value) || 0))
+      : 1;
   const chosenName = playerNameInput.value;
   const lowRamMode = Boolean(
     HW_PROFILE.isLowRam ||
@@ -1340,6 +1436,9 @@ async function startRealCs16() {
       startMap: chosenMap,
       botCount: launchMpMode === "join" ? 0 : chosenBots,
       botDifficulty: chosenDifficulty,
+      sensitivity: cs16Prefs.mouseSens,
+      showFps: cs16Prefs.showFps,
+      rightHand: cs16Prefs.rightHand,
       audioContext: unlockedAudioCtx,
       renderWidth: res.w,
       renderHeight: res.h,
@@ -1468,6 +1567,11 @@ function toggleStageFullscreen() {
   if (!document.fullscreenElement) {
     enterLandscapeFullscreen();
   } else {
+    try {
+      navigator.keyboard?.unlock?.();
+    } catch {
+      // Optional
+    }
     document.exitFullscreen?.().catch(() => {});
   }
 }
@@ -1507,17 +1611,16 @@ drawerEditHudBtn.addEventListener("click", () => {
   hud.setEditMode(true);
 });
 
-quickSettingsBtn.addEventListener("click", () => {
+function openMobileSettingsDrawer() {
   ensureMobileControls();
   updateMpDrawerInfo();
+  syncCs16PrefsUI();
   mobileSettingsDrawer.classList.remove("hidden");
-});
+}
 
-pcSettingsBtn.addEventListener("click", () => {
-  ensureMobileControls();
-  updateMpDrawerInfo();
-  mobileSettingsDrawer.classList.remove("hidden");
-});
+quickSettingsBtn.addEventListener("click", openMobileSettingsDrawer);
+
+pcSettingsBtn.addEventListener("click", openMobileSettingsDrawer);
 
 mpModeTabs.forEach((tab) => {
   tab.addEventListener("click", () => {
@@ -1623,10 +1726,78 @@ closeNumpadBtn.addEventListener("click", () => {
   setNumpadVisible(false);
 });
 
-numpadBar.addEventListener("click", (e) => {
+numpadBar?.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-slot]");
   if (!btn) return;
-  xashLauncher?.sendCommand(`slot${btn.dataset.slot}`);
+  const slot = btn.dataset.slot;
+  xashLauncher?.sendCommand(`slot${slot}`);
+  if (slot === "10") {
+    setNumpadVisible(false);
+  }
+});
+
+numAutobuyBtn?.addEventListener("click", () => {
+  xashLauncher?.sendCommand("autobuy");
+  setNumpadVisible(false);
+});
+
+function applyBotDifficultyChoice(rawDiff) {
+  const diffNum = Math.max(0, Math.min(3, Number(rawDiff) || 0));
+  const diff = String(diffNum);
+  if (Array.from(botDifficultySelect.options).some((o) => o.value === diff)) {
+    botDifficultySelect.value = diff;
+  }
+  if (drawerBotDiffSelect && Array.from(drawerBotDiffSelect.options).some((o) => o.value === diff)) {
+    drawerBotDiffSelect.value = diff;
+  }
+  savePrefs(currentMode);
+  xashLauncher?.applyBotSettings({
+    difficulty: diffNum,
+    count: Number(botCountSelect.value || 4)
+  });
+}
+
+function switchMapChoice(rawMap) {
+  const targetMap = String(rawMap || "").trim().toLowerCase();
+  if (!targetMap) return;
+  if (Array.from(startMapSelect.options).some((o) => o.value === targetMap)) {
+    startMapSelect.value = targetMap;
+  }
+  if (drawerMapSelect && Array.from(drawerMapSelect.options).some((o) => o.value === targetMap)) {
+    drawerMapSelect.value = targetMap;
+  }
+  savePrefs(currentMode);
+  if (!xashLauncher?.running) {
+    mobileSettingsDrawer.classList.add("hidden");
+    return;
+  }
+  if (targetMap === "menu") {
+    xashLauncher.sendCommand("disconnect");
+    mobileSettingsDrawer.classList.add("hidden");
+    return;
+  }
+  if (loadedMaps.size > 0 && !loadedMaps.has(targetMap)) {
+    mobileSettingsDrawer.classList.add("hidden");
+    xashLauncher.quit();
+    const u = new URL(window.location.href);
+    u.searchParams.set("play", "cs16");
+    u.searchParams.set("mode", currentMode);
+    u.searchParams.set("map", targetMap);
+    window.location.replace(u.toString());
+    return;
+  }
+  xashLauncher.sendCommand("maxplayers 32");
+  xashLauncher.sendCommand(`map ${targetMap}`);
+  mobileSettingsDrawer.classList.add("hidden");
+  setNumpadVisible(true);
+}
+
+drawerBotDiffSelect?.addEventListener("change", () => {
+  applyBotDifficultyChoice(drawerBotDiffSelect.value);
+});
+
+drawerMapSelect?.addEventListener("change", () => {
+  switchMapChoice(drawerMapSelect.value);
 });
 
 mobileSettingsDrawer.addEventListener("click", (e) => {
@@ -1641,13 +1812,7 @@ mobileSettingsDrawer.addEventListener("click", (e) => {
   }
   const botDiffBtn = e.target.closest("[data-bot-diff]");
   if (botDiffBtn) {
-    const diff = botDiffBtn.dataset.botDiff;
-    botDifficultySelect.value = diff;
-    savePrefs(currentMode);
-    xashLauncher?.applyBotSettings({
-      difficulty: Number(diff),
-      count: Number(botCountSelect.value || 4)
-    });
+    applyBotDifficultyChoice(botDiffBtn.dataset.botDiff);
     mobileSettingsDrawer.classList.add("hidden");
     return;
   }
@@ -1664,23 +1829,12 @@ mobileSettingsDrawer.addEventListener("click", (e) => {
   if (!cmdBtn) return;
   const cmd = cmdBtn.dataset.cmd;
   if (cmd.startsWith("map ")) {
-    const targetMap = cmd.slice(4).trim().toLowerCase();
-    if (loadedMaps.size > 0 && !loadedMaps.has(targetMap)) {
-      startMapSelect.value = targetMap;
-      savePrefs(currentMode);
-      xashLauncher?.quit();
-      const u = new URL(window.location.href);
-      u.searchParams.set("play", "cs16");
-      u.searchParams.set("mode", currentMode);
-      u.searchParams.set("map", targetMap);
-      window.location.replace(u.toString());
-      return;
-    }
-    xashLauncher?.sendCommand("maxplayers 32");
+    switchMapChoice(cmd.slice(4));
+    return;
   }
   xashLauncher?.sendCommand(cmd);
   mobileSettingsDrawer.classList.add("hidden");
-  if (cmd === "chooseteam" || cmd === "buy" || cmd.startsWith("map ")) {
+  if (cmd === "chooseteam" || cmd === "buy" || cmd === "radio1") {
     setNumpadVisible(true);
   }
 });
@@ -1719,10 +1873,64 @@ function onOnlyAdsChange(checked) {
 gyroOnlyAds.addEventListener("change", () => onOnlyAdsChange(gyroOnlyAds.checked));
 drawerGyroOnlyAds.addEventListener("change", () => onOnlyAdsChange(drawerGyroOnlyAds.checked));
 
-document.addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.code === "KeyF" && xashLauncher?.running) {
-    event.preventDefault();
-    toggleStageFullscreen();
+touchSensRange?.addEventListener("input", () => {
+  const v = Number(touchSensRange.value);
+  if (!Number.isFinite(v)) return;
+  cs16Prefs.touchSens = v;
+  if (touchSensVal) touchSensVal.textContent = `${v.toFixed(1)}x`;
+  ensureMobileControls()?.setTouchSensitivity?.(v);
+  saveCs16Prefs();
+});
+
+mouseSensRange?.addEventListener("input", () => {
+  const v = Number(mouseSensRange.value);
+  if (!Number.isFinite(v)) return;
+  cs16Prefs.mouseSens = v;
+  if (mouseSensVal) mouseSensVal.textContent = v.toFixed(1);
+  xashLauncher?.setMouseSensitivity?.(v);
+  saveCs16Prefs();
+});
+
+showFpsToggle?.addEventListener("change", () => {
+  const checked = Boolean(showFpsToggle.checked);
+  cs16Prefs.showFps = checked;
+  xashLauncher?.setShowFps?.(checked);
+  saveCs16Prefs();
+});
+
+rightHandToggle?.addEventListener("change", () => {
+  const checked = Boolean(rightHandToggle.checked);
+  cs16Prefs.rightHand = checked;
+  xashLauncher?.setRightHand?.(checked);
+  saveCs16Prefs();
+});
+
+xashCanvas?.addEventListener("mousedown", () => {
+  if (currentMode !== "mobile" && document.activeElement && document.activeElement !== xashCanvas) {
+    document.activeElement.blur?.();
+  }
+});
+
+const CS16_PROTECTED_KEYS = new Set(["Tab", "F1", "F2", "F3", "F5"]);
+const CS16_CTRL_PROTECTED_CODES = new Set(["KeyW", "KeyR", "KeyD", "KeyS", "KeyF", "KeyA"]);
+
+document.addEventListener("keydown", (e) => {
+  if (cs16Modal.classList.contains("hidden") || !xashLauncher?.running) return;
+  const activeTag = document.activeElement?.tagName;
+  if (
+    activeTag === "INPUT" ||
+    activeTag === "TEXTAREA" ||
+    activeTag === "SELECT" ||
+    document.activeElement?.isContentEditable
+  ) {
+    return;
+  }
+  if (CS16_PROTECTED_KEYS.has(e.code) || CS16_PROTECTED_KEYS.has(e.key)) {
+    e.preventDefault();
+    return;
+  }
+  if (e.ctrlKey && CS16_CTRL_PROTECTED_CODES.has(e.code)) {
+    e.preventDefault();
   }
 });
 

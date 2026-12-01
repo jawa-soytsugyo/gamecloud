@@ -9,7 +9,7 @@
   <title>GameCloud — Brauzer O‘yin Platformasi</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='14' fill='%2308101f'%3EGC%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=cf9" />
+  <link rel="stylesheet" href="style.css?v=real10" />
 </head>
 <body>
   <header class="topbar">
@@ -187,17 +187,19 @@
               <button class="hud-mini-btn" id="quickFsBtn" type="button">⛶ Ekran</button>
             </div>
 
-            <!-- Quick Number Bar for Team Select (1/2) & Buy Menu (1-8, 0) -->
+            <!-- Quick Number Bar for Team Select (1/2) & Buy Menu (1-9, 0, F1) -->
             <div class="m-numpad hidden" id="numpadBar">
-              <button class="m-num-btn" data-slot="1" type="button">1</button>
-              <button class="m-num-btn" data-slot="2" type="button">2</button>
-              <button class="m-num-btn" data-slot="3" type="button">3</button>
-              <button class="m-num-btn" data-slot="4" type="button">4</button>
-              <button class="m-num-btn" data-slot="5" type="button">5</button>
-              <button class="m-num-btn" data-slot="6" type="button">6</button>
-              <button class="m-num-btn" data-slot="7" type="button">7</button>
-              <button class="m-num-btn" data-slot="8" type="button">8</button>
-              <button class="m-num-btn" data-slot="10" type="button">0</button>
+              <button class="m-num-btn num-key" data-slot="1" type="button">1</button>
+              <button class="m-num-btn num-key" data-slot="2" type="button">2</button>
+              <button class="m-num-btn num-key" data-slot="3" type="button">3</button>
+              <button class="m-num-btn num-key" data-slot="4" type="button">4</button>
+              <button class="m-num-btn num-key" data-slot="5" type="button">5</button>
+              <button class="m-num-btn num-key" data-slot="6" type="button">6</button>
+              <button class="m-num-btn num-key" data-slot="7" type="button">7</button>
+              <button class="m-num-btn num-key" data-slot="8" type="button">8</button>
+              <button type="button" class="m-num-btn num-key" data-slot="9">9</button>
+              <button class="m-num-btn num-key" data-slot="10" type="button">0</button>
+              <button type="button" class="m-num-btn num-key num-key-accent" id="numAutobuyBtn" title="AutoBuy (F1)">F1</button>
               <button class="m-num-btn m-num-close" id="closeNumpadBtn" type="button">✕</button>
             </div>
 
@@ -254,6 +256,22 @@
                 </div>
 
                 <div class="m-section">
+                  <div class="m-section-row"><strong>Sichqoncha / Sensor sezgirlik</strong></div>
+                  <label class="m-range-row">
+                    Sensor: <span id="touchSensVal" class="m-range-val">1.0x</span>
+                    <input type="range" id="touchSensRange" min="0.3" max="3.0" step="0.1" value="1.0" />
+                  </label>
+                  <label class="m-range-row">
+                    Sichqoncha: <span id="mouseSensVal" class="m-range-val">3.0</span>
+                    <input type="range" id="mouseSensRange" min="0.5" max="10" step="0.2" value="3.0" />
+                  </label>
+                  <div class="m-section-row m-check-row">
+                    <label class="gyro-check"><input type="checkbox" id="showFpsToggle" /> FPS ko‘rsatish</label>
+                    <label class="gyro-check"><input type="checkbox" id="rightHandToggle" checked /> O‘ng qo‘lda qurol</label>
+                  </div>
+                </div>
+
+                <div class="m-section">
                   <div class="m-section-row"><strong>Tezlik / Grafika</strong></div>
                   <div class="m-btn-grid m-btn-grid-4">
                     <button class="btn btn-ghost btn-sm" data-perf="potato" type="button">🥔 Eng kuchsiz</button>
@@ -265,10 +283,20 @@
 
                 <div class="m-section">
                   <div class="m-section-row"><strong>Botlar kuchi va soni</strong></div>
-                  <div class="m-btn-grid">
+                  <label class="m-select-row">
+                    <span>Daraja (ZBot):</span>
+                    <select id="drawerBotDiffSelect" class="m-select">
+                      <option value="0">Oson</option>
+                      <option value="1" selected>O‘rtacha</option>
+                      <option value="2">Qiyin</option>
+                      <option value="3">Ekspert</option>
+                    </select>
+                  </label>
+                  <div class="m-btn-grid m-btn-grid-4">
                     <button class="btn btn-ghost btn-sm" data-bot-diff="0" type="button">🟢 Oson</button>
                     <button class="btn btn-ghost btn-sm" data-bot-diff="1" type="button">🟡 O‘rtacha</button>
-                    <button class="btn btn-ghost btn-sm" data-bot-diff="3" type="button">🔴 Kuchli</button>
+                    <button class="btn btn-ghost btn-sm" data-bot-diff="2" type="button">🟠 Qiyin</button>
+                    <button class="btn btn-ghost btn-sm" data-bot-diff="3" type="button">🔴 Ekspert</button>
                   </div>
                   <div class="m-btn-grid">
                     <button class="btn btn-ghost btn-sm" data-bot-count="4" type="button">4 ta bot</button>
@@ -278,7 +306,23 @@
                 </div>
 
                 <div class="m-section">
-                  <div class="m-section-row"><strong>Tezkor buyruqlar</strong></div>
+                  <div class="m-section-row"><strong>Xarita va tezkor buyruqlar</strong></div>
+                  <label class="m-select-row">
+                    <span>Xarita:</span>
+                    <select id="drawerMapSelect" class="m-select">
+                      <option value="de_dust2">de_dust2 (eng mashhur)</option>
+                      <option value="de_inferno">de_inferno</option>
+                      <option value="de_nuke">de_nuke</option>
+                      <option value="de_train">de_train</option>
+                      <option value="cs_italy">cs_italy</option>
+                      <option value="cs_assault">cs_assault</option>
+                      <option value="de_aztec">de_aztec (+31 MB)</option>
+                      <option value="de_cbble">de_cbble (+31 MB)</option>
+                      <option value="de_dust">de_dust (+31 MB)</option>
+                      <option value="cs_office">cs_office (+31 MB)</option>
+                      <option value="menu">CS 1.6 Asosiy Menyu</option>
+                    </select>
+                  </label>
                   <div class="m-btn-grid">
                     <button class="btn btn-ghost btn-sm" data-cmd="chooseteam" type="button">Jamoa</button>
                     <button class="btn btn-ghost btn-sm" data-cmd="buy" type="button">Do‘kon</button>
@@ -385,13 +429,17 @@
                   <div class="opt-field">
                     <label for="startMapSelect">Xarita</label>
                     <select id="startMapSelect">
-                      <option value="de_dust2">de_dust2</option>
+                      <option value="de_dust2">de_dust2 (eng mashhur)</option>
                       <option value="de_inferno">de_inferno</option>
                       <option value="de_nuke">de_nuke</option>
                       <option value="de_train">de_train</option>
-                      <option value="cs_assault">cs_assault</option>
                       <option value="cs_italy">cs_italy</option>
-                      <option value="menu">Asosiy menyu</option>
+                      <option value="cs_assault">cs_assault</option>
+                      <option value="de_aztec">de_aztec (+31 MB)</option>
+                      <option value="de_cbble">de_cbble (+31 MB)</option>
+                      <option value="de_dust">de_dust (+31 MB)</option>
+                      <option value="cs_office">cs_office (+31 MB)</option>
+                      <option value="menu">CS 1.6 Asosiy Menyu</option>
                     </select>
                   </div>
                   <div class="opt-field">
@@ -420,11 +468,12 @@
                     </select>
                   </div>
                   <div class="opt-field">
-                    <label for="botDifficultySelect">Botlar kuchi (3 rejim)</label>
+                    <label for="botDifficultySelect">Botlar kuchi (4 rejim)</label>
                     <select id="botDifficultySelect">
-                      <option value="0">🟢 Oson (Yengil)</option>
-                      <option value="1" selected>🟡 O‘rtacha</option>
-                      <option value="3">🔴 Kuchli (Qiyin)</option>
+                      <option value="0">Oson</option>
+                      <option value="1" selected>O‘rtacha</option>
+                      <option value="2">Qiyin</option>
+                      <option value="3">Ekspert</option>
                     </select>
                   </div>
                 </div>
@@ -494,6 +543,6 @@
   </div>
 
   <script src="./vendor/cs16-wasm/xash-cs.js?v=mp7"></script>
-  <script type="module" src="app.js?v=cf9"></script>
+  <script type="module" src="app.js?v=real10"></script>
 </body>
 </html>

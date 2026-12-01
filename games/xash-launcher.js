@@ -41,10 +41,14 @@ function toOwnedUint8Array(b) {
 
 const GRAPHICS_PRESETS = {
   potato: {
-    maxSize: "128",
+    maxSize: "256",
     anisotropy: "1",
-    decals: "0",
+    decals: "8",
+    shells: "0",
+    smokepuffs: "0",
+    corpsestay: "10",
     dynamic: "0",
+    shadows: "0",
     detail: "0",
     minModels: "1",
     hiModels: "0",
@@ -55,8 +59,12 @@ const GRAPHICS_PRESETS = {
   ultra: {
     maxSize: "256",
     anisotropy: "1",
-    decals: "0",
+    decals: "16",
+    shells: "8",
+    smokepuffs: "16",
+    corpsestay: "20",
     dynamic: "0",
+    shadows: "0",
     detail: "0",
     minModels: "1",
     hiModels: "0",
@@ -67,10 +75,14 @@ const GRAPHICS_PRESETS = {
   fast: {
     maxSize: "512",
     anisotropy: "1",
-    decals: "16",
+    decals: "32",
+    shells: "20",
+    smokepuffs: "32",
+    corpsestay: "45",
     dynamic: "0",
+    shadows: "0",
     detail: "0",
-    minModels: "1",
+    minModels: "0",
     hiModels: "0",
     lowEnd: true,
     potato: false,
@@ -79,8 +91,12 @@ const GRAPHICS_PRESETS = {
   balanced: {
     maxSize: "512",
     anisotropy: "2",
-    decals: "32",
-    dynamic: "0",
+    decals: "64",
+    shells: "40",
+    smokepuffs: "60",
+    corpsestay: "120",
+    dynamic: "1",
+    shadows: "0",
     detail: "0",
     minModels: "0",
     hiModels: "1",
@@ -89,10 +105,14 @@ const GRAPHICS_PRESETS = {
     resW: 800
   },
   high: {
-    maxSize: "512",
+    maxSize: "1024",
     anisotropy: "4",
-    decals: "64",
+    decals: "150",
+    shells: "80",
+    smokepuffs: "100",
+    corpsestay: "300",
     dynamic: "1",
+    shadows: "1",
     detail: "0",
     minModels: "0",
     hiModels: "1",
@@ -103,8 +123,12 @@ const GRAPHICS_PRESETS = {
   pc: {
     maxSize: "1024",
     anisotropy: "4",
-    decals: "64",
+    decals: "300",
+    shells: "120",
+    smokepuffs: "120",
+    corpsestay: "600",
     dynamic: "1",
+    shadows: "1",
     detail: "0",
     minModels: "0",
     hiModels: "1",
@@ -118,16 +142,42 @@ function getGraphicsSettingsForQuality(quality) {
   return GRAPHICS_PRESETS[quality] || GRAPHICS_PRESETS.balanced;
 }
 
+function clampSensitivity(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 3;
+  return Math.max(0.5, Math.min(12, Math.round(n * 100) / 100));
+}
+
+function upsertCvar(text, name, value) {
+  const line = `${name} "${value}"`;
+  const re = new RegExp(`^\\s*${name}\\b.*$`, "gim");
+  if (re.test(text)) {
+    return text.replace(re, line);
+  }
+  return `${text.trimEnd()}\n${line}\n`;
+}
+
+const USERCONFIG_STRIP_RE =
+  /^\s*(?:fps_max|mp_decals|r_decals|r_dynamic|r_shadows|cl_shadows|cl_weather|max_shells|max_smokepuffs|cl_corpsestay|cl_showfps|hud_fastswitch|cl_righthand|cl_dynamiccrosshair|ex_interp|sv_aim|sensitivity|gl_picmip|gl_playermip|gl_texturemode|gl_max_size|gl_keeptjunctions|fastsprites|cl_himodels|cl_minmodels|_snd_mixahead)\b.*$/gim;
+
 /**
  * Cleans Windows GSClient config.cfg settings that conflict with browser Xash3D
  * (e.g. VGUI menus, low volume, gl_round_down 3, gl_keeptjunctions 0, gl_overbright 0, blocky smoke).
  * @param {Uint8Array} bytes
- * @param {string} quality
+ * @param {object|string} options
  * @returns {Uint8Array}
  */
-function patchConfigCfg(bytes, quality = "balanced") {
+function patchConfigCfg(bytes, options = {}) {
+  const opts = typeof options === "string" ? { quality: options } : options || {};
+  const {
+    quality = "balanced",
+    sensitivity = 3,
+    rightHand = true
+  } = opts;
   let text = new TextDecoder().decode(bytes);
   const { maxSize, anisotropy, minModels, hiModels } = getGraphicsSettingsForQuality(quality);
+  const sens = clampSensitivity(sensitivity);
+
   text = text.replace(/setinfo\s+"_vgui_menus"\s+"1"/gi, 'setinfo "_vgui_menus" "0"');
   text = text.replace(/gl_max_size\s+"[^"]*"/gi, `gl_max_size "${maxSize}"`);
   text = text.replace(/gl_round_down\s+"[^"]*"/gi, 'gl_round_down "0"');
@@ -141,41 +191,75 @@ function patchConfigCfg(bytes, quality = "balanced") {
   text = text.replace(/fastsprites\s+"[^"]*"/gi, 'fastsprites "0"');
   text = text.replace(/cl_himodels\s+"[^"]*"/gi, `cl_himodels "${hiModels}"`);
   text = text.replace(/cl_minmodels\s+"[^"]*"/gi, `cl_minmodels "${minModels}"`);
-  text = text.replace(/^gamma\s+"[^"]*"/gim, 'gamma "2.8"');
-  text = text.replace(/^brightness\s+"[^"]*"/gim, 'brightness "1.5"');
   text = text.replace(/m_rawinput\s+"0"/gi, 'm_rawinput "1"');
   text = text.replace(/^volume\s+"[^"]*"/gim, 'volume "0.85"');
   text = text.replace(/^bgmvolume\s+"[^"]*"/gim, 'bgmvolume "0.5"');
   text = text.replace(/^suitvolume\s+"[^"]*"/gim, 'suitvolume "0.5"');
-  text = text.replace(/^_snd_mixahead\s+"[^"]*"/gim, '_snd_mixahead "0.08"');
-  if (!/^_snd_mixahead\b/im.test(text)) {
-    text += '\n_snd_mixahead "0.08"\n';
-  }
   text = text.replace(/^voice_enable\s+"[^"]*"/gim, 'voice_enable "0"');
   text = text.replace(/^voice_forcemicrecord\s+"[^"]*"/gim, 'voice_forcemicrecord "0"');
+
+  text = upsertCvar(text, "_snd_mixahead", "0.08");
+  text = upsertCvar(text, "hud_fastswitch", "1");
+  text = upsertCvar(text, "ex_interp", "0.01");
+  text = upsertCvar(text, "sv_aim", "0");
+  text = upsertCvar(text, "gamma", "2.5");
+  text = upsertCvar(text, "brightness", "1.0");
+  text = upsertCvar(text, "cl_righthand", rightHand ? "1" : "0");
+  text = upsertCvar(text, "sensitivity", String(sens));
+
   return new TextEncoder().encode(text);
 }
 
 /**
  * Patches cstrike/userconfig.cfg (executed at the end of config.cfg) so GSClient's
- * low-spec overrides never break lighting, textures, seams, or smoke sprites.
+ * low-spec overrides never sabotage CS 1.6 lighting, textures, decals, or gameplay defaults.
  * @param {Uint8Array} bytes
- * @param {string} quality
+ * @param {object|string} options
  * @returns {Uint8Array}
  */
-function patchUserConfigCfg(bytes, quality = "balanced") {
+function patchUserConfigCfg(bytes, options = {}) {
+  const opts = typeof options === "string" ? { quality: options } : options || {};
+  const {
+    quality = "balanced",
+    mobileMode = false,
+    sensitivity = 3,
+    showFps = false,
+    rightHand = true
+  } = opts;
   let text = new TextDecoder().decode(bytes);
-  const { maxSize, minModels, hiModels } = getGraphicsSettingsForQuality(quality);
-  text = text.replace(/^gl_picmip\s+.*$/gim, "");
-  text = text.replace(/^gl_playermip\s+.*$/gim, "");
-  text = text.replace(/^gl_texturemode\s+.*$/gim, "");
-  text = text.replace(/^_snd_mixahead\s+.*$/gim, '_snd_mixahead "0.08"');
-  text = text.replace(/gl_max_size\s+"[^"]*"/gi, `gl_max_size "${maxSize}"`);
-  text = text.replace(/gl_keeptjunctions\s+"[^"]*"/gi, 'gl_keeptjunctions "1"');
-  text = text.replace(/fastsprites\s+"[^"]*"/gi, 'fastsprites "0"');
-  text = text.replace(/cl_himodels\s+"[^"]*"/gi, `cl_himodels "${hiModels}"`);
-  text = text.replace(/cl_minmodels\s+"[^"]*"/gi, `cl_minmodels "${minModels}"`);
-  return new TextEncoder().encode(text);
+  const { maxSize, decals, shells, smokepuffs, corpsestay, dynamic, shadows, minModels, hiModels } =
+    getGraphicsSettingsForQuality(quality);
+  const sens = clampSensitivity(sensitivity);
+
+  text = text.replace(USERCONFIG_STRIP_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+
+  const defaults = [
+    `fps_max "${mobileMode ? 60 : 100}"`,
+    'hud_fastswitch "1"',
+    `cl_righthand "${rightHand ? 1 : 0}"`,
+    'cl_dynamiccrosshair "1"',
+    'ex_interp "0.01"',
+    'sv_aim "0"',
+    `mp_decals "${decals}"`,
+    `r_decals "${decals}"`,
+    `r_dynamic "${dynamic}"`,
+    `cl_shadows "${shadows}"`,
+    'r_shadows "0"',
+    `max_shells "${shells}"`,
+    `max_smokepuffs "${smokepuffs}"`,
+    `cl_corpsestay "${corpsestay}"`,
+    `cl_showfps "${showFps ? 1 : 0}"`,
+    `sensitivity "${sens}"`,
+    `gl_max_size "${maxSize}"`,
+    'gl_keeptjunctions "1"',
+    'fastsprites "0"',
+    `cl_himodels "${hiModels}"`,
+    `cl_minmodels "${minModels}"`,
+    '_snd_mixahead "0.08"'
+  ].join("\n");
+
+  const out = text ? `${text}\n${defaults}\n` : `${defaults}\n`;
+  return new TextEncoder().encode(out);
 }
 
 /**
@@ -205,6 +289,11 @@ export class XashLauncher {
     this._resizeObserver = null;
     this._lastCursor = null;
     this._launchWidth = 1024;
+    this._botCount = 4;
+    this._botDifficulty = 1;
+    this._sensitivity = 3;
+    this._showFps = false;
+    this._rightHand = true;
     this._canvasRect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
     this._scrollX = 0;
     this._scrollY = 0;
@@ -248,7 +337,15 @@ export class XashLauncher {
         if (this.isMobileHudActive()) {
           return Promise.resolve();
         }
-        return origRequestPointerLock(...args);
+        try {
+          const p = origRequestPointerLock({ unadjustedMovement: true });
+          if (p && typeof p.catch === "function") {
+            return p.catch(() => origRequestPointerLock());
+          }
+          return p;
+        } catch {
+          return origRequestPointerLock();
+        }
       };
     }
 
@@ -324,6 +421,9 @@ export class XashLauncher {
       quality = "balanced",
       mobileMode = false,
       lowRamMode = false,
+      sensitivity = 3,
+      showFps = false,
+      rightHand = true,
       multiplayerNet = null,
       multiplayerRole = "solo",
       connectAddress = "10.10.0.1:27015"
@@ -373,12 +473,34 @@ export class XashLauncher {
     this._launchWidth = renderW;
     this._updateCanvasMetrics();
 
-    const { maxSize, anisotropy, decals, dynamic, detail, minModels, hiModels, lowEnd, potato } =
-      getGraphicsSettingsForQuality(quality);
+    const {
+      maxSize,
+      anisotropy,
+      decals,
+      shells,
+      smokepuffs,
+      corpsestay,
+      dynamic,
+      shadows,
+      detail,
+      minModels,
+      hiModels,
+      lowEnd,
+      potato
+    } = getGraphicsSettingsForQuality(quality);
     const startingInMenu = !startMap || startMap === "menu";
     const parsedBots = Math.max(0, Math.min(30, Number(botCount) || 0));
     const parsedDifficulty = Math.max(0, Math.min(3, Number(botDifficulty) || 0));
+    const parsedSensitivity = clampSensitivity(sensitivity);
+    const parsedShowFps = Boolean(showFps);
+    const parsedRightHand = Boolean(rightHand);
     const maxPlayers = "32";
+
+    this._botCount = multiplayerRole === "client" ? 0 : parsedBots;
+    this._botDifficulty = parsedDifficulty;
+    this._sensitivity = parsedSensitivity;
+    this._showFps = parsedShowFps;
+    this._rightHand = parsedRightHand;
 
     const args = [
       "-windowed",
@@ -397,19 +519,45 @@ export class XashLauncher {
       "+hostname",
       "GameCloud",
       "+bot_quota",
-      String(multiplayerRole === "client" ? 0 : parsedBots),
+      String(this._botCount),
       "+bot_difficulty",
       String(parsedDifficulty),
       "+bot_join_after_player",
       "1",
       "+bot_auto_vacate",
-      parsedBots >= 20 ? "0" : "1",
+      multiplayerRole === "host" || parsedBots < 20 ? "1" : "0",
+      "+bot_chatter",
+      "normal",
+      "+bot_defer_to_human",
+      "1",
+      "+bot_quota_mode",
+      "fill",
       "+mp_autoteambalance",
       "1",
       "+mp_limitteams",
       "0",
+      "+mp_startmoney",
+      "800",
       "+mp_freezetime",
-      "0",
+      "3",
+      "+mp_buytime",
+      "1.5",
+      "+mp_roundtime",
+      "2.5",
+      "+mp_c4timer",
+      "35",
+      "+mp_flashlight",
+      "1",
+      "+mp_footsteps",
+      "1",
+      "+sv_gravity",
+      "800",
+      "+sv_accelerate",
+      "5",
+      "+sv_airaccelerate",
+      "10",
+      "+sv_maxspeed",
+      "320",
       "+maxplayers",
       maxPlayers,
       "+touch_config_file",
@@ -428,7 +576,19 @@ export class XashLauncher {
       "1",
       "+mlook",
       "+sensitivity",
-      "3",
+      String(parsedSensitivity),
+      "+hud_fastswitch",
+      "1",
+      "+cl_righthand",
+      parsedRightHand ? "1" : "0",
+      "+cl_dynamiccrosshair",
+      "1",
+      "+cl_autowepswitch",
+      "1",
+      "+ex_interp",
+      "0.01",
+      "+sv_aim",
+      "0",
       "+volume",
       "0.85",
       "+_snd_mixahead",
@@ -438,7 +598,7 @@ export class XashLauncher {
       "+voice_forcemicrecord",
       "0",
       "+fps_max",
-      mobileMode ? "65" : "100",
+      mobileMode ? "60" : "100",
       "+vid_highdpi",
       "0",
       "+vid_scale",
@@ -465,6 +625,8 @@ export class XashLauncher {
       "0",
       "+r_shadows",
       "0",
+      "+cl_shadows",
+      shadows,
       "+gl_msaa",
       "0",
       "+gl_msaa_samples",
@@ -483,6 +645,14 @@ export class XashLauncher {
       decals,
       "+mp_decals",
       decals,
+      "+max_shells",
+      shells,
+      "+max_smokepuffs",
+      smokepuffs,
+      "+cl_corpsestay",
+      corpsestay,
+      "+cl_showfps",
+      parsedShowFps ? "1" : "0",
       "+hpk_maxsize",
       "0.5",
       "+gl_vbo",
@@ -492,19 +662,27 @@ export class XashLauncher {
       "+r_lighting_extended",
       "1",
       "+r_lighting_ambient",
-      "0.58",
+      "0.28",
       "+r_lighting_modulate",
       "0.85",
       "+gamma",
-      "2.8",
+      "2.5",
       "+brightness",
-      "1.5",
+      "1.0",
       "+fastsprites",
       "0",
       "+cl_himodels",
       hiModels,
       "+cl_minmodels",
       minModels,
+      "+violence_ablood",
+      "1",
+      "+violence_hblood",
+      "1",
+      "+violence_agibs",
+      potato ? "0" : "1",
+      "+violence_hgibs",
+      potato ? "0" : "1",
       "+gl_check_errors",
       "0",
       "+developer",
@@ -512,56 +690,33 @@ export class XashLauncher {
     ];
 
     if (lowRamMode || mobileMode || lowEnd) {
+      args.push("+host_lowmemorymode", "1", "+cl_weather", "0");
+    }
+
+    if (lowEnd) {
       args.push(
-        "+host_lowmemorymode",
-        "1",
-        "+cl_shadows",
-        "0",
-        "+cl_weather",
-        "0",
         "+cl_gunsmoke",
         "0",
         "+cl_weapon_sparks",
         "0",
         "+cl_weapon_wallpuff",
-        "0",
-        "+cl_corpsestay",
-        potato ? "0" : lowEnd ? "5" : "20"
+        "0"
+      );
+    } else {
+      args.push(
+        "+cl_gunsmoke",
+        "1",
+        "+cl_weapon_sparks",
+        "1",
+        "+cl_weapon_wallpuff",
+        "1"
       );
     }
 
     if (potato) {
-      args.push(
-        "+violence_ablood",
-        "0",
-        "+violence_hblood",
-        "0",
-        "+violence_agibs",
-        "0",
-        "+violence_hgibs",
-        "0",
-        "+r_drawparticles",
-        "0",
-        "+r_drawtracers",
-        "0",
-        "+cl_corpsestay",
-        "0",
-        "+cl_showfps",
-        "1"
-      );
-    } else if (quality === "ultra") {
-      args.push(
-        "+violence_ablood",
-        "0",
-        "+violence_hblood",
-        "0",
-        "+violence_agibs",
-        "0",
-        "+violence_hgibs",
-        "0",
-        "+cl_showfps",
-        "1"
-      );
+      args.push("+r_drawparticles", "0", "+r_drawtracers", "0");
+    } else {
+      args.push("+r_drawparticles", "1", "+r_drawtracers", "1");
     }
 
     if (multiplayerRole === "host") {
@@ -652,9 +807,21 @@ export class XashLauncher {
             if (lower === "cstrike/liblist.gam") {
               dataToWrite = patchLiblistGam(bytes);
             } else if (lower === "cstrike/config.cfg") {
-              dataToWrite = patchConfigCfg(bytes, quality);
+              dataToWrite = patchConfigCfg(bytes, {
+                quality,
+                mobileMode,
+                sensitivity: parsedSensitivity,
+                showFps: parsedShowFps,
+                rightHand: parsedRightHand
+              });
             } else if (lower === "cstrike/userconfig.cfg") {
-              dataToWrite = patchUserConfigCfg(bytes, quality);
+              dataToWrite = patchUserConfigCfg(bytes, {
+                quality,
+                mobileMode,
+                sensitivity: parsedSensitivity,
+                showFps: parsedShowFps,
+                rightHand: parsedRightHand
+              });
             }
             fs.writeFile(target, toOwnedUint8Array(dataToWrite), { canOwn: true });
             count += 1;
@@ -999,14 +1166,27 @@ export class XashLauncher {
   }
 
   /**
-   * Applies live anti-lag graphics cvars mid-game without restarting the match.
-   * Uses only verified Xash3D GLES3 cvars that update cleanly without breaking textures.
+   * Applies live graphics and performance cvars mid-game without restarting the match.
+   * Uses verified Xash3D GLES3 cvars matching GRAPHICS_PRESETS cleanly.
    * @param {"potato" | "ultra" | "fast" | "balanced" | "high" | "pc"} quality
    */
-  applyLivePerformancePreset(quality) {
+  applyGraphicsQuality(quality) {
     if (!this.running) return;
-    const { maxSize, anisotropy, decals, dynamic, minModels, hiModels, lowEnd, potato, resW } =
-      getGraphicsSettingsForQuality(quality);
+    const {
+      maxSize,
+      anisotropy,
+      decals,
+      shells,
+      smokepuffs,
+      corpsestay,
+      dynamic,
+      shadows,
+      minModels,
+      hiModels,
+      lowEnd,
+      potato,
+      resW
+    } = getGraphicsSettingsForQuality(quality);
     const launchW = this._launchWidth || this.canvas?.width || 1024;
     const vidScale = Math.max(0.35, Math.min(1.0, resW / launchW)).toFixed(2);
     const fx = lowEnd ? "0" : "1";
@@ -1016,7 +1196,8 @@ export class XashLauncher {
     this.sendCommand(`cl_himodels "${hiModels}"`);
     this.sendCommand(`cl_minmodels "${minModels}"`);
     this.sendCommand(`r_dynamic "${dynamic}"`);
-    this.sendCommand(`cl_shadows "${fx}"`);
+    this.sendCommand(`cl_shadows "${shadows}"`);
+    this.sendCommand('r_shadows "0"');
     this.sendCommand(`cl_gunsmoke "${fx}"`);
     this.sendCommand(`cl_weapon_sparks "${fx}"`);
     this.sendCommand(`cl_weapon_wallpuff "${fx}"`);
@@ -1024,28 +1205,21 @@ export class XashLauncher {
     this.sendCommand(`r_drawtracers "${potato ? "0" : "1"}"`);
     this.sendCommand(`mp_decals "${decals}"`);
     this.sendCommand(`r_decals "${decals}"`);
-    if (potato) {
-      this.sendCommand("violence_ablood 0");
-      this.sendCommand("violence_hblood 0");
-      this.sendCommand("violence_agibs 0");
-      this.sendCommand("violence_hgibs 0");
-      this.sendCommand("cl_corpsestay 0");
-      this.sendCommand("cl_showfps 1");
-    } else if (quality === "ultra") {
-      this.sendCommand("violence_ablood 0");
-      this.sendCommand("violence_hblood 0");
-      this.sendCommand("violence_agibs 0");
-      this.sendCommand("violence_hgibs 0");
-      this.sendCommand("cl_corpsestay 5");
-      this.sendCommand("cl_showfps 1");
-    } else {
-      this.sendCommand("violence_ablood 1");
-      this.sendCommand("violence_hblood 1");
-      this.sendCommand("violence_agibs 1");
-      this.sendCommand("violence_hgibs 1");
-      this.sendCommand(`cl_corpsestay "${lowEnd ? "5" : "20"}"`);
-      this.sendCommand("cl_showfps 0");
-    }
+    this.sendCommand(`max_shells "${shells}"`);
+    this.sendCommand(`max_smokepuffs "${smokepuffs}"`);
+    this.sendCommand(`cl_corpsestay "${corpsestay}"`);
+    this.sendCommand("violence_ablood 1");
+    this.sendCommand("violence_hblood 1");
+    this.sendCommand(`violence_agibs ${potato ? 0 : 1}`);
+    this.sendCommand(`violence_hgibs ${potato ? 0 : 1}`);
+  }
+
+  /**
+   * Backward-compatible alias for applyGraphicsQuality().
+   * @param {"potato" | "ultra" | "fast" | "balanced" | "high" | "pc"} quality
+   */
+  applyLivePerformancePreset(quality) {
+    this.applyGraphicsQuality(quality);
   }
 
   /**
@@ -1053,21 +1227,63 @@ export class XashLauncher {
    */
   applyBotSettings({ count, difficulty } = {}) {
     if (!this.running) return;
+    if (count !== undefined) {
+      this._botCount = Math.max(0, Math.min(30, Number(count) || 0));
+    }
     if (difficulty !== undefined) {
-      const diff = Math.max(0, Math.min(3, Number(difficulty) || 0));
-      this.sendCommand(`bot_difficulty "${diff}"`);
-      const quota = count !== undefined ? Math.max(0, Math.min(30, Number(count) || 0)) : null;
+      this._botDifficulty = Math.max(0, Math.min(3, Number(difficulty) || 0));
+      this.sendCommand(`bot_difficulty "${this._botDifficulty}"`);
+      this.sendCommand('bot_chatter "normal"');
+      this.sendCommand("bot_defer_to_human 1");
       this.sendCommand("bot_kick");
-      if (quota !== null) {
-        setTimeout(() => {
-          if (this.running) this.sendCommand(`bot_quota "${quota}"`);
-        }, 160);
-      }
+      const targetQuota = this._botCount;
+      setTimeout(() => {
+        if (this.running) {
+          this.sendCommand(`bot_auto_vacate "${targetQuota >= 20 ? 0 : 1}"`);
+          this.sendCommand(`bot_quota "${targetQuota}"`);
+        }
+      }, 160);
       return;
     }
     if (count !== undefined) {
-      const quota = Math.max(0, Math.min(30, Number(count) || 0));
-      this.sendCommand(`bot_quota "${quota}"`);
+      this.sendCommand('bot_chatter "normal"');
+      this.sendCommand("bot_defer_to_human 1");
+      this.sendCommand(`bot_auto_vacate "${this._botCount >= 20 ? 0 : 1}"`);
+      this.sendCommand(`bot_quota "${this._botCount}"`);
+    }
+  }
+
+  /**
+   * Sets mouse sensitivity (clamped to 0.5..12) live mid-game.
+   * @param {number} val
+   */
+  setMouseSensitivity(val) {
+    const sens = clampSensitivity(val);
+    this._sensitivity = sens;
+    if (this.running) {
+      this.sendCommand(`sensitivity ${sens}`);
+    }
+  }
+
+  /**
+   * Toggles the FPS counter (cl_showfps) live mid-game.
+   * @param {boolean} enabled
+   */
+  setShowFps(enabled) {
+    this._showFps = Boolean(enabled);
+    if (this.running) {
+      this.sendCommand(`cl_showfps ${this._showFps ? 1 : 0}`);
+    }
+  }
+
+  /**
+   * Switches weapon hand side (cl_righthand) live mid-game.
+   * @param {boolean} enabled
+   */
+  setRightHand(enabled) {
+    this._rightHand = Boolean(enabled);
+    if (this.running) {
+      this.sendCommand(`cl_righthand ${this._rightHand ? 1 : 0}`);
     }
   }
 
