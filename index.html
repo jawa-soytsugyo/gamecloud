@@ -9,7 +9,7 @@
   <title>GameCloud — Brauzer O‘yin Platformasi</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='14' fill='%2308101f'%3EGC%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=scope11" />
+  <link rel="stylesheet" href="style.css?v=orig12" />
 </head>
 <body>
   <header class="topbar">
@@ -256,18 +256,71 @@
                 </div>
 
                 <div class="m-section">
-                  <div class="m-section-row"><strong>Sichqoncha / Sensor sezgirlik</strong></div>
+                  <div class="m-section-row"><strong>Ovoz, Sichqoncha va HUD (Original CS 1.6)</strong></div>
                   <label class="m-range-row">
-                    Sensor: <span id="touchSensVal" class="m-range-val">1.0x</span>
-                    <input type="range" id="touchSensRange" min="0.3" max="3.0" step="0.1" value="1.0" />
+                    Ovoz: <span id="volumeVal" class="m-range-val">85%</span>
+                    <input type="range" id="volumeRange" min="0" max="1" step="0.05" value="0.85" />
                   </label>
                   <label class="m-range-row">
                     Sichqoncha: <span id="mouseSensVal" class="m-range-val">3.0</span>
                     <input type="range" id="mouseSensRange" min="0.5" max="10" step="0.2" value="3.0" />
                   </label>
+                  <label class="m-range-row">
+                    Zoom sezgirlik: <span id="zoomSensVal" class="m-range-val">1.2</span>
+                    <input type="range" id="zoomSensRange" min="0.4" max="2.0" step="0.05" value="1.2" />
+                  </label>
+                  <label class="m-range-row">
+                    Sensor: <span id="touchSensVal" class="m-range-val">1.0x</span>
+                    <input type="range" id="touchSensRange" min="0.3" max="3.0" step="0.1" value="1.0" />
+                  </label>
+                  <label class="m-select-row">
+                    <span>Radar turi:</span>
+                    <select id="radarTypeSelect" class="m-select">
+                      <option value="0" selected>Shaffof (Original)</option>
+                      <option value="1">To‘liq rangli (Solid)</option>
+                    </select>
+                  </label>
+                  <label class="m-select-row">
+                    <span>Net Graph (Ping/FPS):</span>
+                    <select id="netGraphSelect" class="m-select">
+                      <option value="0" selected>O‘chiq</option>
+                      <option value="3">Ixcham (net_graph 3)</option>
+                      <option value="1">Grafik (net_graph 1)</option>
+                    </select>
+                  </label>
                   <div class="m-section-row m-check-row">
                     <label class="gyro-check"><input type="checkbox" id="showFpsToggle" /> FPS ko‘rsatish</label>
                     <label class="gyro-check"><input type="checkbox" id="rightHandToggle" checked /> O‘ng qo‘lda qurol</label>
+                    <label class="gyro-check"><input type="checkbox" id="fastSwitchToggle" checked /> FastSwitch</label>
+                    <label class="gyro-check"><input type="checkbox" id="centerIdToggle" /> Markazda ism</label>
+                  </div>
+                </div>
+
+                <div class="m-section">
+                  <div class="m-section-row"><strong>Nishon (Crosshair)</strong></div>
+                  <label class="m-select-row">
+                    <span>Rang:</span>
+                    <select id="crosshairColorSelect" class="m-select">
+                      <option value="50 250 50" selected>Yashil (Original)</option>
+                      <option value="250 50 50">Qizil</option>
+                      <option value="50 50 250">Moviy</option>
+                      <option value="250 250 50">Sariq</option>
+                      <option value="50 250 250">Havorang (LtBlue)</option>
+                      <option value="250 250 250">Oq</option>
+                    </select>
+                  </label>
+                  <label class="m-select-row">
+                    <span>O‘lcham:</span>
+                    <select id="crosshairSizeSelect" class="m-select">
+                      <option value="auto" selected>Auto (Original)</option>
+                      <option value="small">Kichik (Small)</option>
+                      <option value="medium">O‘rtacha (Medium)</option>
+                      <option value="large">Katta (Large)</option>
+                    </select>
+                  </label>
+                  <div class="m-section-row m-check-row">
+                    <label class="gyro-check"><input type="checkbox" id="dynamicCrosshairToggle" checked /> Dinamik nishon</label>
+                    <label class="gyro-check"><input type="checkbox" id="translucentCrosshairToggle" checked /> Shaffof nishon</label>
                   </div>
                 </div>
 
@@ -277,7 +330,49 @@
                     <button class="btn btn-ghost btn-sm" data-perf="potato" type="button">🥔 Eng kuchsiz</button>
                     <button class="btn btn-ghost btn-sm" data-perf="ultra" type="button">⚡ Ultra</button>
                     <button class="btn btn-ghost btn-sm" data-perf="balanced" type="button">⚖ Standart</button>
-                    <button class="btn btn-ghost btn-sm" data-perf="high" type="button">✨ Yuqori</button>
+                    <button class="btn btn-ghost btn-sm" data-perf="pc" type="button">🎯 Original HD</button>
+                  </div>
+                </div>
+
+                <div class="m-section" id="drawerRulesSection">
+                  <div class="m-section-row">
+                    <strong>Original CS 1.6 Raund qoidalari</strong>
+                    <button class="btn btn-primary btn-sm" id="drawerRestartRoundBtn" type="button">🔄 Qayta raund</button>
+                  </div>
+                  <label class="m-select-row">
+                    <span>Boshlang‘ich pul:</span>
+                    <select id="startMoneySelect" class="m-select">
+                      <option value="800" selected>$800 (Original)</option>
+                      <option value="16000">$16000 (Maksimal)</option>
+                    </select>
+                  </label>
+                  <label class="m-select-row">
+                    <span>Raund vaqti:</span>
+                    <select id="roundTimeSelect" class="m-select">
+                      <option value="1.75">1.75 daqiqa (Turnir)</option>
+                      <option value="2.5" selected>2.5 daqiqa (Original)</option>
+                      <option value="5">5 daqiqa (Klassik)</option>
+                    </select>
+                  </label>
+                  <label class="m-select-row">
+                    <span>Freeze Time:</span>
+                    <select id="freezeTimeSelect" class="m-select">
+                      <option value="0">0 soniya (Darhol)</option>
+                      <option value="3" selected>3 soniya (Original)</option>
+                      <option value="6">6 soniya (Klassik)</option>
+                    </select>
+                  </label>
+                  <label class="m-select-row">
+                    <span>Bot radio:</span>
+                    <select id="botChatterSelect" class="m-select">
+                      <option value="normal" selected>Normal (Original)</option>
+                      <option value="radio">Faqat radio</option>
+                      <option value="minimal">Kam</option>
+                      <option value="off">O‘chiq</option>
+                    </select>
+                  </label>
+                  <div class="m-section-row m-check-row">
+                    <label class="gyro-check"><input type="checkbox" id="friendlyFireToggle" /> Friendly Fire (O‘z jamoasiga zarar)</label>
                   </div>
                 </div>
 
@@ -449,8 +544,9 @@
                       <option value="ultra">⚡ Ultra-yengil (3GB RAM) — 480×270</option>
                       <option value="fast">Tez (Yengil, 60 FPS) — 640×360</option>
                       <option value="balanced">Muvozanat — 800×450</option>
-                      <option value="high">Yuqori — 960×540</option>
-                      <option value="pc">PC HD — 1024×576</option>
+                      <option value="high">Yuqori — 1024×576</option>
+                      <option value="pc">🎯 Original CS 1.6 HD — 1280×720</option>
+                      <option value="original">⭐ Original CS 1.6 Full HD — 1920×1080</option>
                     </select>
                   </div>
                   <div class="opt-field">
@@ -543,6 +639,6 @@
   </div>
 
   <script src="./vendor/cs16-wasm/xash-cs.js?v=dpr12"></script>
-  <script type="module" src="app.js?v=scope11"></script>
+  <script type="module" src="app.js?v=orig12"></script>
 </body>
 </html>

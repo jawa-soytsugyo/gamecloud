@@ -1,5 +1,5 @@
 import { GameDeviceStorage, formatBytes } from "./games/device-storage.js?v=bots5";
-import { XashLauncher } from "./games/xash-launcher.js?v=scope11";
+import { XashLauncher } from "./games/xash-launcher.js?v=orig12";
 import { MobileControlsManager } from "./games/mobile-controls.js?v=scope11";
 import { GameCloudMultiplayer } from "./games/webrtc-net.js?v=cf9";
 
@@ -42,8 +42,9 @@ const QUALITY_RESOLUTIONS = {
   ultra: { w: 480, h: 270 },
   fast: { w: 640, h: 360 },
   balanced: { w: 800, h: 450 },
-  high: { w: 960, h: 540 },
-  pc: { w: 1024, h: 576 }
+  high: { w: 1024, h: 576 },
+  pc: { w: 1280, h: 720 },
+  original: { w: 1920, h: 1080 }
 };
 
 const PREFS_KEY = "gamecloud_cs16_prefs_v2";
@@ -51,9 +52,24 @@ const LEGACY_PREFS_KEY = "gamecloud_cs16_prefs_v1";
 const CS16_PREFS_KEY = "gamecloud_cs16_prefs_v1";
 const DEFAULT_CS16_PREFS = {
   mouseSens: 3.0,
+  zoomSens: 1.2,
   touchSens: 1.0,
+  volume: 0.85,
   showFps: false,
-  rightHand: true
+  rightHand: true,
+  fastSwitch: true,
+  centerId: false,
+  radarType: 0,
+  netGraph: 0,
+  crosshairColor: "50 250 50",
+  crosshairSize: "auto",
+  dynamicCrosshair: true,
+  crosshairTranslucent: true,
+  startMoney: 800,
+  roundTime: 2.5,
+  freezeTime: 3,
+  friendlyFire: false,
+  botChatter: "normal"
 };
 
 function loadCs16Prefs() {
@@ -63,12 +79,49 @@ function loadCs16Prefs() {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return { ...DEFAULT_CS16_PREFS };
     const mouseSens = Number(parsed.mouseSens);
+    const zoomSens = Number(parsed.zoomSens);
     const touchSens = Number(parsed.touchSens);
+    const volume = Number(parsed.volume);
+    const startMoney = Number(parsed.startMoney);
+    const roundTime = Number(parsed.roundTime);
+    const freezeTime = Number(parsed.freezeTime);
+    const netGraph = Number(parsed.netGraph);
     return {
       mouseSens: Number.isFinite(mouseSens) && mouseSens > 0 ? mouseSens : DEFAULT_CS16_PREFS.mouseSens,
+      zoomSens: Number.isFinite(zoomSens) && zoomSens >= 0.4 ? zoomSens : DEFAULT_CS16_PREFS.zoomSens,
       touchSens: Number.isFinite(touchSens) && touchSens > 0 ? touchSens : DEFAULT_CS16_PREFS.touchSens,
+      volume: Number.isFinite(volume) && volume >= 0 && volume <= 1 ? volume : DEFAULT_CS16_PREFS.volume,
       showFps: typeof parsed.showFps === "boolean" ? parsed.showFps : DEFAULT_CS16_PREFS.showFps,
-      rightHand: typeof parsed.rightHand === "boolean" ? parsed.rightHand : DEFAULT_CS16_PREFS.rightHand
+      rightHand: typeof parsed.rightHand === "boolean" ? parsed.rightHand : DEFAULT_CS16_PREFS.rightHand,
+      fastSwitch: typeof parsed.fastSwitch === "boolean" ? parsed.fastSwitch : DEFAULT_CS16_PREFS.fastSwitch,
+      centerId: typeof parsed.centerId === "boolean" ? parsed.centerId : DEFAULT_CS16_PREFS.centerId,
+      radarType: parsed.radarType ? 1 : 0,
+      netGraph: netGraph === 1 || netGraph === 3 ? netGraph : 0,
+      crosshairColor:
+        typeof parsed.crosshairColor === "string" && parsed.crosshairColor.trim()
+          ? parsed.crosshairColor.trim()
+          : DEFAULT_CS16_PREFS.crosshairColor,
+      crosshairSize:
+        typeof parsed.crosshairSize === "string" && parsed.crosshairSize.trim()
+          ? parsed.crosshairSize.trim()
+          : DEFAULT_CS16_PREFS.crosshairSize,
+      dynamicCrosshair:
+        typeof parsed.dynamicCrosshair === "boolean"
+          ? parsed.dynamicCrosshair
+          : DEFAULT_CS16_PREFS.dynamicCrosshair,
+      crosshairTranslucent:
+        typeof parsed.crosshairTranslucent === "boolean"
+          ? parsed.crosshairTranslucent
+          : DEFAULT_CS16_PREFS.crosshairTranslucent,
+      startMoney: Number.isFinite(startMoney) && startMoney >= 800 ? startMoney : DEFAULT_CS16_PREFS.startMoney,
+      roundTime: Number.isFinite(roundTime) && roundTime >= 1 ? roundTime : DEFAULT_CS16_PREFS.roundTime,
+      freezeTime: Number.isFinite(freezeTime) && freezeTime >= 0 ? freezeTime : DEFAULT_CS16_PREFS.freezeTime,
+      friendlyFire:
+        typeof parsed.friendlyFire === "boolean" ? parsed.friendlyFire : DEFAULT_CS16_PREFS.friendlyFire,
+      botChatter:
+        typeof parsed.botChatter === "string" && parsed.botChatter.trim()
+          ? parsed.botChatter.trim()
+          : DEFAULT_CS16_PREFS.botChatter
     };
   } catch {
     return { ...DEFAULT_CS16_PREFS };
@@ -231,12 +284,30 @@ const numAutobuyBtn = document.getElementById("numAutobuyBtn");
 const quickFsBtn = document.getElementById("quickFsBtn");
 
 const closeMobileSettingsBtn = document.getElementById("closeMobileSettingsBtn");
+const volumeRange = document.getElementById("volumeRange");
+const volumeVal = document.getElementById("volumeVal");
 const touchSensRange = document.getElementById("touchSensRange");
 const touchSensVal = document.getElementById("touchSensVal");
 const mouseSensRange = document.getElementById("mouseSensRange");
 const mouseSensVal = document.getElementById("mouseSensVal");
+const zoomSensRange = document.getElementById("zoomSensRange");
+const zoomSensVal = document.getElementById("zoomSensVal");
+const radarTypeSelect = document.getElementById("radarTypeSelect");
+const netGraphSelect = document.getElementById("netGraphSelect");
 const showFpsToggle = document.getElementById("showFpsToggle");
 const rightHandToggle = document.getElementById("rightHandToggle");
+const fastSwitchToggle = document.getElementById("fastSwitchToggle");
+const centerIdToggle = document.getElementById("centerIdToggle");
+const crosshairColorSelect = document.getElementById("crosshairColorSelect");
+const crosshairSizeSelect = document.getElementById("crosshairSizeSelect");
+const dynamicCrosshairToggle = document.getElementById("dynamicCrosshairToggle");
+const translucentCrosshairToggle = document.getElementById("translucentCrosshairToggle");
+const drawerRestartRoundBtn = document.getElementById("drawerRestartRoundBtn");
+const startMoneySelect = document.getElementById("startMoneySelect");
+const roundTimeSelect = document.getElementById("roundTimeSelect");
+const freezeTimeSelect = document.getElementById("freezeTimeSelect");
+const botChatterSelect = document.getElementById("botChatterSelect");
+const friendlyFireToggle = document.getElementById("friendlyFireToggle");
 const drawerMpInfo = document.getElementById("drawerMpInfo");
 const drawerRoomCode = document.getElementById("drawerRoomCode");
 const drawerPeerCount = document.getElementById("drawerPeerCount");
@@ -689,8 +760,8 @@ function applyModeDefaults(mode, loadSavedForMode = true) {
       qualitySelect.value = isLowRam || isWeakHw ? "ultra" : "fast";
       botCountSelect.value = isLowRam ? "2" : "4";
     } else {
-      qualitySelect.value = isLowRam ? "ultra" : isWeakHw ? "fast" : "high";
-      botCountSelect.value = isLowRam ? "2" : isWeakHw ? "4" : "6";
+      qualitySelect.value = isLowRam ? "potato" : isWeakHw ? "fast" : "pc";
+      botCountSelect.value = isLowRam ? "2" : isWeakHw ? "4" : "10";
     }
   }
 
@@ -709,12 +780,29 @@ function syncDrawerSelects() {
 }
 
 function syncCs16PrefsUI() {
+  if (volumeRange) volumeRange.value = String(cs16Prefs.volume);
+  if (volumeVal) volumeVal.textContent = `${Math.round(cs16Prefs.volume * 100)}%`;
   if (touchSensRange) touchSensRange.value = String(cs16Prefs.touchSens);
   if (touchSensVal) touchSensVal.textContent = `${cs16Prefs.touchSens.toFixed(1)}x`;
   if (mouseSensRange) mouseSensRange.value = String(cs16Prefs.mouseSens);
   if (mouseSensVal) mouseSensVal.textContent = cs16Prefs.mouseSens.toFixed(1);
+  if (zoomSensRange) zoomSensRange.value = String(cs16Prefs.zoomSens);
+  if (zoomSensVal) zoomSensVal.textContent = cs16Prefs.zoomSens.toFixed(2);
+  if (radarTypeSelect) radarTypeSelect.value = String(cs16Prefs.radarType ? 1 : 0);
+  if (netGraphSelect) netGraphSelect.value = String(cs16Prefs.netGraph || 0);
   if (showFpsToggle) showFpsToggle.checked = Boolean(cs16Prefs.showFps);
   if (rightHandToggle) rightHandToggle.checked = Boolean(cs16Prefs.rightHand);
+  if (fastSwitchToggle) fastSwitchToggle.checked = Boolean(cs16Prefs.fastSwitch);
+  if (centerIdToggle) centerIdToggle.checked = Boolean(cs16Prefs.centerId);
+  if (crosshairColorSelect) crosshairColorSelect.value = cs16Prefs.crosshairColor;
+  if (crosshairSizeSelect) crosshairSizeSelect.value = cs16Prefs.crosshairSize;
+  if (dynamicCrosshairToggle) dynamicCrosshairToggle.checked = Boolean(cs16Prefs.dynamicCrosshair);
+  if (translucentCrosshairToggle) translucentCrosshairToggle.checked = Boolean(cs16Prefs.crosshairTranslucent);
+  if (startMoneySelect) startMoneySelect.value = String(cs16Prefs.startMoney);
+  if (roundTimeSelect) roundTimeSelect.value = String(cs16Prefs.roundTime);
+  if (freezeTimeSelect) freezeTimeSelect.value = String(cs16Prefs.freezeTime);
+  if (botChatterSelect) botChatterSelect.value = cs16Prefs.botChatter;
+  if (friendlyFireToggle) friendlyFireToggle.checked = Boolean(cs16Prefs.friendlyFire);
   syncDrawerSelects();
 }
 
@@ -765,7 +853,32 @@ document.addEventListener("visibilitychange", () => {
 function syncFullscreenKeyboardLock() {
   if (document.fullscreenElement) {
     try {
-      navigator.keyboard?.lock?.(["KeyW", "KeyR", "KeyD", "KeyS", "Tab"])?.catch?.(() => {});
+      navigator.keyboard
+        ?.lock?.([
+          "KeyW",
+          "KeyA",
+          "KeyS",
+          "KeyD",
+          "KeyR",
+          "KeyQ",
+          "KeyE",
+          "KeyG",
+          "KeyB",
+          "KeyF",
+          "KeyT",
+          "KeyM",
+          "KeyN",
+          "Tab",
+          "Digit1",
+          "Digit2",
+          "Digit3",
+          "Digit4",
+          "Digit5",
+          "F1",
+          "F2",
+          "F5"
+        ])
+        ?.catch?.(() => {});
     } catch {
       // Optional Keyboard Lock API
     }
@@ -1183,6 +1296,11 @@ async function startRealCs16() {
       chosenQuality === "ultra" ||
       chosenQuality === "fast"
   );
+  // On <=4-thread / integrated-GPU laptops (e.g. i3-10100Y + UHD 615), unpack ONLY the selected map
+  // to avoid ~120 MB RAM spikes & pagefile freezes on game entry without lowering chosen graphics quality!
+  const singleMapUnpack = Boolean(
+    lowRamMode || (HW_PROFILE.isWeakHw && chosenMap && chosenMap !== "menu")
+  );
   savePrefs(launchMode);
 
   const abortCtrl = new AbortController();
@@ -1382,7 +1500,7 @@ async function startRealCs16() {
         packIds,
         {
           selectedMap: chosenMap,
-          lowRamMode,
+          lowRamMode: singleMapUnpack,
           customPackIds
         },
         abortCtrl.signal
@@ -1429,7 +1547,7 @@ async function startRealCs16() {
 
     const res =
       QUALITY_RESOLUTIONS[chosenQuality] ||
-      (isMob ? QUALITY_RESOLUTIONS.fast : QUALITY_RESOLUTIONS.high);
+      (isMob ? QUALITY_RESOLUTIONS.fast : QUALITY_RESOLUTIONS.pc);
 
     const launcher = ensureXashLauncher();
     hasBootedEngine = true;
@@ -1440,8 +1558,25 @@ async function startRealCs16() {
       botCount: launchMpMode === "join" ? 0 : chosenBots,
       botDifficulty: chosenDifficulty,
       sensitivity: cs16Prefs.mouseSens,
+      zoomSensitivity: isMob ? 0.85 : cs16Prefs.zoomSens,
+      volume: cs16Prefs.volume,
       showFps: cs16Prefs.showFps,
       rightHand: cs16Prefs.rightHand,
+      fastSwitch: cs16Prefs.fastSwitch,
+      centerId: cs16Prefs.centerId,
+      radarType: cs16Prefs.radarType,
+      crosshairColor: cs16Prefs.crosshairColor,
+      crosshairSize: cs16Prefs.crosshairSize,
+      crosshairTranslucent: cs16Prefs.crosshairTranslucent,
+      dynamicCrosshair: cs16Prefs.dynamicCrosshair,
+      netGraph: cs16Prefs.netGraph,
+      matchRules: {
+        startMoney: cs16Prefs.startMoney,
+        roundTime: cs16Prefs.roundTime,
+        freezeTime: cs16Prefs.freezeTime,
+        friendlyFire: cs16Prefs.friendlyFire,
+        botChatter: cs16Prefs.botChatter
+      },
       audioContext: unlockedAudioCtx,
       renderWidth: res.w,
       renderHeight: res.h,
@@ -1876,6 +2011,15 @@ function onOnlyAdsChange(checked) {
 gyroOnlyAds.addEventListener("change", () => onOnlyAdsChange(gyroOnlyAds.checked));
 drawerGyroOnlyAds.addEventListener("change", () => onOnlyAdsChange(drawerGyroOnlyAds.checked));
 
+volumeRange?.addEventListener("input", () => {
+  const v = Number(volumeRange.value);
+  if (!Number.isFinite(v)) return;
+  cs16Prefs.volume = v;
+  if (volumeVal) volumeVal.textContent = `${Math.round(v * 100)}%`;
+  xashLauncher?.setVolume?.(v);
+  saveCs16Prefs();
+});
+
 touchSensRange?.addEventListener("input", () => {
   const v = Number(touchSensRange.value);
   if (!Number.isFinite(v)) return;
@@ -1894,6 +2038,28 @@ mouseSensRange?.addEventListener("input", () => {
   saveCs16Prefs();
 });
 
+zoomSensRange?.addEventListener("input", () => {
+  const v = Number(zoomSensRange.value);
+  if (!Number.isFinite(v)) return;
+  cs16Prefs.zoomSens = v;
+  if (zoomSensVal) zoomSensVal.textContent = v.toFixed(2);
+  xashLauncher?.setZoomSensitivity?.(v);
+  saveCs16Prefs();
+});
+
+radarTypeSelect?.addEventListener("change", () => {
+  cs16Prefs.radarType = Number(radarTypeSelect.value) ? 1 : 0;
+  xashLauncher?.setHudOptions?.({ radarType: cs16Prefs.radarType });
+  saveCs16Prefs();
+});
+
+netGraphSelect?.addEventListener("change", () => {
+  const ng = Number(netGraphSelect.value) || 0;
+  cs16Prefs.netGraph = ng === 1 || ng === 3 ? ng : 0;
+  xashLauncher?.setHudOptions?.({ netGraph: cs16Prefs.netGraph });
+  saveCs16Prefs();
+});
+
 showFpsToggle?.addEventListener("change", () => {
   const checked = Boolean(showFpsToggle.checked);
   cs16Prefs.showFps = checked;
@@ -1908,14 +2074,99 @@ rightHandToggle?.addEventListener("change", () => {
   saveCs16Prefs();
 });
 
+fastSwitchToggle?.addEventListener("change", () => {
+  const checked = Boolean(fastSwitchToggle.checked);
+  cs16Prefs.fastSwitch = checked;
+  xashLauncher?.setHudOptions?.({ fastSwitch: checked });
+  saveCs16Prefs();
+});
+
+centerIdToggle?.addEventListener("change", () => {
+  const checked = Boolean(centerIdToggle.checked);
+  cs16Prefs.centerId = checked;
+  xashLauncher?.setHudOptions?.({ centerId: checked });
+  saveCs16Prefs();
+});
+
+crosshairColorSelect?.addEventListener("change", () => {
+  cs16Prefs.crosshairColor = crosshairColorSelect.value;
+  xashLauncher?.setCrosshair?.({ color: cs16Prefs.crosshairColor });
+  saveCs16Prefs();
+});
+
+crosshairSizeSelect?.addEventListener("change", () => {
+  cs16Prefs.crosshairSize = crosshairSizeSelect.value;
+  xashLauncher?.setCrosshair?.({ size: cs16Prefs.crosshairSize });
+  saveCs16Prefs();
+});
+
+dynamicCrosshairToggle?.addEventListener("change", () => {
+  cs16Prefs.dynamicCrosshair = Boolean(dynamicCrosshairToggle.checked);
+  xashLauncher?.setCrosshair?.({ dynamic: cs16Prefs.dynamicCrosshair });
+  saveCs16Prefs();
+});
+
+translucentCrosshairToggle?.addEventListener("change", () => {
+  cs16Prefs.crosshairTranslucent = Boolean(translucentCrosshairToggle.checked);
+  xashLauncher?.setCrosshair?.({ translucent: cs16Prefs.crosshairTranslucent });
+  saveCs16Prefs();
+});
+
+startMoneySelect?.addEventListener("change", () => {
+  cs16Prefs.startMoney = Number(startMoneySelect.value) || 800;
+  xashLauncher?.applyMatchRules?.({ startMoney: cs16Prefs.startMoney });
+  saveCs16Prefs();
+});
+
+roundTimeSelect?.addEventListener("change", () => {
+  cs16Prefs.roundTime = Number(roundTimeSelect.value) || 2.5;
+  xashLauncher?.applyMatchRules?.({ roundTime: cs16Prefs.roundTime });
+  saveCs16Prefs();
+});
+
+freezeTimeSelect?.addEventListener("change", () => {
+  cs16Prefs.freezeTime = Number(freezeTimeSelect.value);
+  xashLauncher?.applyMatchRules?.({ freezeTime: cs16Prefs.freezeTime });
+  saveCs16Prefs();
+});
+
+botChatterSelect?.addEventListener("change", () => {
+  cs16Prefs.botChatter = botChatterSelect.value || "normal";
+  xashLauncher?.applyMatchRules?.({ botChatter: cs16Prefs.botChatter });
+  saveCs16Prefs();
+});
+
+friendlyFireToggle?.addEventListener("change", () => {
+  cs16Prefs.friendlyFire = Boolean(friendlyFireToggle.checked);
+  xashLauncher?.applyMatchRules?.({ friendlyFire: cs16Prefs.friendlyFire });
+  saveCs16Prefs();
+});
+
+drawerRestartRoundBtn?.addEventListener("click", () => {
+  xashLauncher?.restartRound?.();
+  mobileSettingsDrawer.classList.add("hidden");
+});
+
 xashCanvas?.addEventListener("mousedown", () => {
   if (currentMode !== "mobile" && document.activeElement && document.activeElement !== xashCanvas) {
     document.activeElement.blur?.();
   }
 });
 
-const CS16_PROTECTED_KEYS = new Set(["Tab", "F1", "F2", "F3", "F5"]);
-const CS16_CTRL_PROTECTED_CODES = new Set(["KeyW", "KeyR", "KeyD", "KeyS", "KeyF", "KeyA"]);
+const CS16_PROTECTED_KEYS = new Set(["Tab", "F1", "F2", "F3", "F5", "Space"]);
+const CS16_CTRL_PROTECTED_CODES = new Set([
+  "KeyW",
+  "KeyR",
+  "KeyD",
+  "KeyS",
+  "KeyF",
+  "KeyA",
+  "Digit1",
+  "Digit2",
+  "Digit3",
+  "Digit4",
+  "Digit5"
+]);
 
 document.addEventListener("keydown", (e) => {
   if (cs16Modal.classList.contains("hidden") || !xashLauncher?.running) return;

@@ -50,6 +50,8 @@ const GRAPHICS_PRESETS = {
     dynamic: "0",
     shadows: "0",
     detail: "0",
+    weather: "0",
+    roomOff: "1",
     minModels: "1",
     hiModels: "0",
     lowEnd: true,
@@ -66,6 +68,8 @@ const GRAPHICS_PRESETS = {
     dynamic: "0",
     shadows: "0",
     detail: "0",
+    weather: "0",
+    roomOff: "1",
     minModels: "1",
     hiModels: "0",
     lowEnd: true,
@@ -82,6 +86,8 @@ const GRAPHICS_PRESETS = {
     dynamic: "0",
     shadows: "0",
     detail: "0",
+    weather: "0",
+    roomOff: "0",
     minModels: "0",
     hiModels: "0",
     lowEnd: true,
@@ -98,6 +104,8 @@ const GRAPHICS_PRESETS = {
     dynamic: "1",
     shadows: "0",
     detail: "0",
+    weather: "1",
+    roomOff: "0",
     minModels: "0",
     hiModels: "1",
     lowEnd: false,
@@ -106,39 +114,61 @@ const GRAPHICS_PRESETS = {
   },
   high: {
     maxSize: "1024",
-    anisotropy: "4",
-    decals: "150",
+    anisotropy: "8",
+    decals: "200",
     shells: "80",
     smokepuffs: "100",
     corpsestay: "300",
     dynamic: "1",
     shadows: "1",
-    detail: "0",
+    detail: "1",
+    weather: "1",
+    roomOff: "0",
     minModels: "0",
     hiModels: "1",
     lowEnd: false,
     potato: false,
-    resW: 960
+    resW: 1024
   },
   pc: {
-    maxSize: "1024",
-    anisotropy: "4",
+    maxSize: "2048",
+    anisotropy: "16",
     decals: "300",
     shells: "120",
     smokepuffs: "120",
     corpsestay: "600",
     dynamic: "1",
     shadows: "1",
-    detail: "0",
+    detail: "1",
+    weather: "1",
+    roomOff: "0",
     minModels: "0",
     hiModels: "1",
     lowEnd: false,
     potato: false,
-    resW: 1024
+    resW: 1280
+  },
+  original: {
+    maxSize: "2048",
+    anisotropy: "16",
+    decals: "300",
+    shells: "120",
+    smokepuffs: "120",
+    corpsestay: "600",
+    dynamic: "1",
+    shadows: "1",
+    detail: "1",
+    weather: "1",
+    roomOff: "0",
+    minModels: "0",
+    hiModels: "1",
+    lowEnd: false,
+    potato: false,
+    resW: 1920
   }
 };
 
-function getGraphicsSettingsForQuality(quality) {
+export function getGraphicsSettingsForQuality(quality) {
   return GRAPHICS_PRESETS[quality] || GRAPHICS_PRESETS.balanced;
 }
 
@@ -146,6 +176,64 @@ function clampSensitivity(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 3;
   return Math.max(0.5, Math.min(12, Math.round(n * 100) / 100));
+}
+
+function clampVolume(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0.85;
+  return Math.max(0, Math.min(1, Math.round(n * 100) / 100));
+}
+
+function clampZoomSensitivity(val, fallback = 1.2) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0.4, Math.min(2.0, Math.round(n * 100) / 100));
+}
+
+const VALID_CROSSHAIR_SIZES = new Set(["auto", "small", "medium", "large"]);
+const VALID_BOT_CHATTER = new Set(["normal", "radio", "minimal", "off"]);
+
+function normalizeCrosshairColor(val) {
+  const str = String(val || "").trim();
+  if (/^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/.test(str)) {
+    const parts = str.split(/\s+/).map((n) => Math.max(0, Math.min(255, Number(n) || 0)));
+    return parts.join(" ");
+  }
+  return "50 250 50";
+}
+
+function normalizeCrosshairSize(val) {
+  const s = String(val || "auto").trim().toLowerCase();
+  return VALID_CROSSHAIR_SIZES.has(s) ? s : "auto";
+}
+
+function normalizeNetGraph(val) {
+  const n = Number(val);
+  if (n === 1 || n === 2 || n === 3) return n;
+  return 0;
+}
+
+function normalizeMatchRules(rules = {}) {
+  const r = rules && typeof rules === "object" ? rules : {};
+  const startMoney = Number.isFinite(Number(r.startMoney))
+    ? Math.max(800, Math.min(16000, Math.round(Number(r.startMoney))))
+    : 800;
+  const roundTime = Number.isFinite(Number(r.roundTime))
+    ? Math.max(1, Math.min(9, Math.round(Number(r.roundTime) * 100) / 100))
+    : 2.5;
+  const freezeTime = Number.isFinite(Number(r.freezeTime))
+    ? Math.max(0, Math.min(15, Math.round(Number(r.freezeTime))))
+    : 3;
+  const buyTime = Number.isFinite(Number(r.buyTime))
+    ? Math.max(0.25, Math.min(5, Math.round(Number(r.buyTime) * 100) / 100))
+    : 1.5;
+  const c4Timer = Number.isFinite(Number(r.c4Timer))
+    ? Math.max(15, Math.min(90, Math.round(Number(r.c4Timer))))
+    : 35;
+  const friendlyFire = Boolean(r.friendlyFire);
+  const rawChatter = String(r.botChatter || "normal").trim().toLowerCase();
+  const botChatter = VALID_BOT_CHATTER.has(rawChatter) ? rawChatter : "normal";
+  return { startMoney, roundTime, freezeTime, buyTime, c4Timer, friendlyFire, botChatter };
 }
 
 function upsertCvar(text, name, value) {
@@ -158,7 +246,7 @@ function upsertCvar(text, name, value) {
 }
 
 const USERCONFIG_STRIP_RE =
-  /^\s*(?:fps_max|mp_decals|r_decals|r_dynamic|r_shadows|cl_shadows|cl_weather|max_shells|max_smokepuffs|cl_corpsestay|cl_showfps|hud_fastswitch|cl_righthand|cl_dynamiccrosshair|ex_interp|sv_aim|sensitivity|zoom_sensitivity_ratio|gl_picmip|gl_playermip|gl_texturemode|gl_max_size|gl_keeptjunctions|fastsprites|cl_himodels|cl_minmodels|_snd_mixahead)\b.*$/gim;
+  /^\s*(?:fps_max|mp_decals|r_decals|r_dynamic|r_shadows|r_detailtextures|cl_shadows|cl_weather|max_shells|max_smokepuffs|cl_corpsestay|cl_showfps|hud_fastswitch|hud_centerid|cl_righthand|cl_radartype|cl_dynamiccrosshair|cl_crosshair_color|cl_crosshair_size|cl_crosshair_translucent|net_graph|ex_interp|rate|cl_updaterate|cl_cmdrate|cl_lw|cl_lc|sv_aim|volume|room_off|sensitivity|zoom_sensitivity_ratio|gl_picmip|gl_playermip|gl_texturemode|gl_max_size|gl_anisotropy|gl_keeptjunctions|fastsprites|cl_himodels|cl_minmodels|_snd_mixahead)\b.*$/gim;
 
 /**
  * Cleans Windows GSClient config.cfg settings that conflict with browser Xash3D
@@ -167,16 +255,33 @@ const USERCONFIG_STRIP_RE =
  * @param {object|string} options
  * @returns {Uint8Array}
  */
-function patchConfigCfg(bytes, options = {}) {
+export function patchConfigCfg(bytes, options = {}) {
   const opts = typeof options === "string" ? { quality: options } : options || {};
   const {
     quality = "balanced",
+    mobileMode = false,
     sensitivity = 3,
-    rightHand = true
+    zoomSensitivity,
+    volume = 0.85,
+    rightHand = true,
+    fastSwitch = true,
+    centerId = false,
+    radarType = 0,
+    crosshairColor = "50 250 50",
+    crosshairSize = "auto",
+    crosshairTranslucent = true,
+    dynamicCrosshair = true,
+    netGraph = 0
   } = opts;
   let text = new TextDecoder().decode(bytes);
-  const { maxSize, anisotropy, minModels, hiModels } = getGraphicsSettingsForQuality(quality);
+  const { maxSize, anisotropy, minModels, hiModels, weather, detail, roomOff } =
+    getGraphicsSettingsForQuality(quality);
   const sens = clampSensitivity(sensitivity);
+  const zoomSens = clampZoomSensitivity(zoomSensitivity, mobileMode ? 0.85 : 1.2);
+  const vol = clampVolume(volume);
+  const chColor = normalizeCrosshairColor(crosshairColor);
+  const chSize = normalizeCrosshairSize(crosshairSize);
+  const ng = normalizeNetGraph(netGraph);
 
   text = text.replace(/setinfo\s+"_vgui_menus"\s+"1"/gi, 'setinfo "_vgui_menus" "0"');
   text = text.replace(/gl_max_size\s+"[^"]*"/gi, `gl_max_size "${maxSize}"`);
@@ -192,21 +297,37 @@ function patchConfigCfg(bytes, options = {}) {
   text = text.replace(/cl_himodels\s+"[^"]*"/gi, `cl_himodels "${hiModels}"`);
   text = text.replace(/cl_minmodels\s+"[^"]*"/gi, `cl_minmodels "${minModels}"`);
   text = text.replace(/m_rawinput\s+"0"/gi, 'm_rawinput "1"');
-  text = text.replace(/^volume\s+"[^"]*"/gim, 'volume "0.85"');
+  text = text.replace(/^volume\s+"[^"]*"/gim, `volume "${vol}"`);
   text = text.replace(/^bgmvolume\s+"[^"]*"/gim, 'bgmvolume "0.5"');
   text = text.replace(/^suitvolume\s+"[^"]*"/gim, 'suitvolume "0.5"');
   text = text.replace(/^voice_enable\s+"[^"]*"/gim, 'voice_enable "0"');
   text = text.replace(/^voice_forcemicrecord\s+"[^"]*"/gim, 'voice_forcemicrecord "0"');
 
   text = upsertCvar(text, "_snd_mixahead", "0.08");
-  text = upsertCvar(text, "hud_fastswitch", "1");
+  text = upsertCvar(text, "volume", String(vol));
+  text = upsertCvar(text, "room_off", roomOff);
+  text = upsertCvar(text, "cl_weather", weather);
+  text = upsertCvar(text, "r_detailtextures", detail);
+  text = upsertCvar(text, "hud_fastswitch", fastSwitch ? "1" : "0");
+  text = upsertCvar(text, "hud_centerid", centerId ? "1" : "0");
+  text = upsertCvar(text, "cl_radartype", radarType ? "1" : "0");
+  text = upsertCvar(text, "cl_crosshair_color", chColor);
+  text = upsertCvar(text, "cl_crosshair_size", chSize);
+  text = upsertCvar(text, "cl_crosshair_translucent", crosshairTranslucent ? "1" : "0");
+  text = upsertCvar(text, "cl_dynamiccrosshair", dynamicCrosshair ? "1" : "0");
+  text = upsertCvar(text, "net_graph", String(ng));
+  text = upsertCvar(text, "rate", "25000");
+  text = upsertCvar(text, "cl_updaterate", "101");
+  text = upsertCvar(text, "cl_cmdrate", "101");
+  text = upsertCvar(text, "cl_lw", "1");
+  text = upsertCvar(text, "cl_lc", "1");
   text = upsertCvar(text, "ex_interp", "0.01");
   text = upsertCvar(text, "sv_aim", "0");
   text = upsertCvar(text, "gamma", "2.5");
   text = upsertCvar(text, "brightness", "1.0");
   text = upsertCvar(text, "cl_righthand", rightHand ? "1" : "0");
   text = upsertCvar(text, "sensitivity", String(sens));
-  text = upsertCvar(text, "zoom_sensitivity_ratio", "0.85");
+  text = upsertCvar(text, "zoom_sensitivity_ratio", String(zoomSens));
 
   return new TextEncoder().encode(text);
 }
@@ -218,41 +339,85 @@ function patchConfigCfg(bytes, options = {}) {
  * @param {object|string} options
  * @returns {Uint8Array}
  */
-function patchUserConfigCfg(bytes, options = {}) {
+export function patchUserConfigCfg(bytes, options = {}) {
   const opts = typeof options === "string" ? { quality: options } : options || {};
   const {
     quality = "balanced",
     mobileMode = false,
     sensitivity = 3,
+    zoomSensitivity,
+    volume = 0.85,
     showFps = false,
-    rightHand = true
+    rightHand = true,
+    fastSwitch = true,
+    centerId = false,
+    radarType = 0,
+    crosshairColor = "50 250 50",
+    crosshairSize = "auto",
+    crosshairTranslucent = true,
+    dynamicCrosshair = true,
+    netGraph = 0
   } = opts;
   let text = new TextDecoder().decode(bytes);
-  const { maxSize, decals, shells, smokepuffs, corpsestay, dynamic, shadows, minModels, hiModels } =
-    getGraphicsSettingsForQuality(quality);
+  const {
+    maxSize,
+    anisotropy,
+    decals,
+    shells,
+    smokepuffs,
+    corpsestay,
+    dynamic,
+    shadows,
+    detail,
+    weather,
+    roomOff,
+    minModels,
+    hiModels
+  } = getGraphicsSettingsForQuality(quality);
   const sens = clampSensitivity(sensitivity);
+  const zoomSens = clampZoomSensitivity(zoomSensitivity, mobileMode ? 0.85 : 1.2);
+  const vol = clampVolume(volume);
+  const chColor = normalizeCrosshairColor(crosshairColor);
+  const chSize = normalizeCrosshairSize(crosshairSize);
+  const ng = normalizeNetGraph(netGraph);
 
   text = text.replace(USERCONFIG_STRIP_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
 
   const defaults = [
     `fps_max "${mobileMode ? 60 : 100}"`,
-    'hud_fastswitch "1"',
+    `volume "${vol}"`,
+    `room_off "${roomOff}"`,
+    `hud_fastswitch "${fastSwitch ? 1 : 0}"`,
+    `hud_centerid "${centerId ? 1 : 0}"`,
     `cl_righthand "${rightHand ? 1 : 0}"`,
-    'cl_dynamiccrosshair "1"',
+    `cl_radartype "${radarType ? 1 : 0}"`,
+    `cl_crosshair_color "${chColor}"`,
+    `cl_crosshair_size "${chSize}"`,
+    `cl_crosshair_translucent "${crosshairTranslucent ? 1 : 0}"`,
+    `cl_dynamiccrosshair "${dynamicCrosshair ? 1 : 0}"`,
+    `net_graph "${ng}"`,
+    'rate "25000"',
+    'cl_updaterate "101"',
+    'cl_cmdrate "101"',
+    'cl_lw "1"',
+    'cl_lc "1"',
     'ex_interp "0.01"',
     'sv_aim "0"',
     `mp_decals "${decals}"`,
     `r_decals "${decals}"`,
     `r_dynamic "${dynamic}"`,
+    `r_detailtextures "${detail}"`,
     `cl_shadows "${shadows}"`,
+    `cl_weather "${weather}"`,
     'r_shadows "0"',
     `max_shells "${shells}"`,
     `max_smokepuffs "${smokepuffs}"`,
     `cl_corpsestay "${corpsestay}"`,
     `cl_showfps "${showFps ? 1 : 0}"`,
     `sensitivity "${sens}"`,
-    'zoom_sensitivity_ratio "0.85"',
+    `zoom_sensitivity_ratio "${zoomSens}"`,
     `gl_max_size "${maxSize}"`,
+    `gl_anisotropy "${anisotropy}"`,
     'gl_keeptjunctions "1"',
     'fastsprites "0"',
     `cl_himodels "${hiModels}"`,
@@ -262,6 +427,82 @@ function patchUserConfigCfg(bytes, options = {}) {
 
   const out = text ? `${text}\n${defaults}\n` : `${defaults}\n`;
   return new TextEncoder().encode(out);
+}
+
+/**
+ * Patches cstrike/game.cfg (executed by ReGameDLL on every map load) so authentic CS 1.6 rules
+ * (roundtime, freezetime, buytime, startmoney, scenario icon, bot_quota_mode) are NEVER
+ * silently clobbered by the GSClient pack's trailing `mp_freezetime 0` / `mp_roundtime 0`.
+ * @param {Uint8Array} bytes
+ * @param {object} rules
+ * @returns {Uint8Array}
+ */
+export function patchGameCfg(bytes, rules = {}) {
+  const { startMoney, roundTime, freezeTime, buyTime, c4Timer, friendlyFire, botChatter } =
+    normalizeMatchRules(rules);
+  let text = new TextDecoder().decode(bytes);
+  text = text
+    .replace(
+      /^\s*(?:mp_freezetime|mp_roundtime|mp_buytime|mp_startmoney|mp_c4timer|mp_friendlyfire|mp_show_scenarioicon|mp_old_bomb_defused_sound|bot_quota_mode|bot_chatter)\b.*$/gim,
+      ""
+    )
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+
+  const authenticRules = [
+    `mp_startmoney "${startMoney}"`,
+    `mp_roundtime "${roundTime}"`,
+    `mp_freezetime "${freezeTime}"`,
+    `mp_buytime "${buyTime}"`,
+    `mp_c4timer "${c4Timer}"`,
+    `mp_friendlyfire "${friendlyFire ? 1 : 0}"`,
+    'mp_show_scenarioicon "1"',
+    'mp_old_bomb_defused_sound "1"',
+    'bot_quota_mode "fill"',
+    `bot_chatter "${botChatter}"`
+  ].join("\n");
+
+  const out = text ? `${text}\n\n${authenticRules}\n` : `${authenticRules}\n`;
+  return new TextEncoder().encode(out);
+}
+
+/**
+ * Patches cstrike/server.cfg and cstrike/listenserver.cfg so authentic CS 1.6 match rules stick.
+ * @param {Uint8Array} bytes
+ * @param {object} rules
+ * @returns {Uint8Array}
+ */
+export function patchServerCfg(bytes, rules = {}) {
+  const { startMoney, roundTime, freezeTime, buyTime, c4Timer, friendlyFire } =
+    normalizeMatchRules(rules);
+  let text = new TextDecoder().decode(bytes);
+  text = text
+    .replace(/^\s*(?:mp_freezetime|mp_roundtime|mp_buytime|mp_startmoney|mp_c4timer|mp_friendlyfire)\b.*$/gim, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+
+  const additions = [
+    `mp_startmoney "${startMoney}"`,
+    `mp_roundtime "${roundTime}"`,
+    `mp_freezetime "${freezeTime}"`,
+    `mp_buytime "${buyTime}"`,
+    `mp_c4timer "${c4Timer}"`,
+    `mp_friendlyfire "${friendlyFire ? 1 : 0}"`
+  ].join("\n");
+
+  const out = text ? `${text}\n${additions}\n` : `${additions}\n`;
+  return new TextEncoder().encode(out);
+}
+
+function buildAuthenticMotd() {
+  const text = [
+    "Counter-Strike 1.6",
+    "",
+    "Original CS 1.6 - GameCloud",
+    "1: Terrorists | 2: Counter-Terrorists",
+    "B: Buy | G: Drop | Z/X/C: Radio | F: Flashlight | T: Spray"
+  ].join("\n");
+  return new TextEncoder().encode(`${text}\n`);
 }
 
 /**
@@ -424,8 +665,19 @@ export class XashLauncher {
       mobileMode = false,
       lowRamMode = false,
       sensitivity = 3,
+      zoomSensitivity,
+      volume = 0.85,
       showFps = false,
       rightHand = true,
+      fastSwitch = true,
+      centerId = false,
+      radarType = 0,
+      crosshairColor = "50 250 50",
+      crosshairSize = "auto",
+      crosshairTranslucent = true,
+      dynamicCrosshair = true,
+      netGraph = 0,
+      matchRules = {},
       multiplayerNet = null,
       multiplayerRole = "solo",
       connectAddress = "10.10.0.1:27015"
@@ -485,6 +737,8 @@ export class XashLauncher {
       dynamic,
       shadows,
       detail,
+      weather,
+      roomOff,
       minModels,
       hiModels,
       lowEnd,
@@ -494,15 +748,47 @@ export class XashLauncher {
     const parsedBots = Math.max(0, Math.min(30, Number(botCount) || 0));
     const parsedDifficulty = Math.max(0, Math.min(3, Number(botDifficulty) || 0));
     const parsedSensitivity = clampSensitivity(sensitivity);
+    const parsedZoomSens = clampZoomSensitivity(zoomSensitivity, mobileMode ? 0.85 : 1.2);
+    const parsedVolume = clampVolume(volume);
     const parsedShowFps = Boolean(showFps);
     const parsedRightHand = Boolean(rightHand);
+    const parsedFastSwitch = Boolean(fastSwitch);
+    const parsedCenterId = Boolean(centerId);
+    const parsedRadarType = radarType ? 1 : 0;
+    const parsedChColor = normalizeCrosshairColor(crosshairColor);
+    const parsedChSize = normalizeCrosshairSize(crosshairSize);
+    const parsedChTranslucent = Boolean(crosshairTranslucent);
+    const parsedDynamicCh = Boolean(dynamicCrosshair);
+    const parsedNetGraph = normalizeNetGraph(netGraph);
+    const rules = normalizeMatchRules(matchRules);
     const maxPlayers = "32";
 
     this._botCount = multiplayerRole === "client" ? 0 : parsedBots;
     this._botDifficulty = parsedDifficulty;
     this._sensitivity = parsedSensitivity;
+    this._zoomSensitivity = parsedZoomSens;
+    this._volume = parsedVolume;
     this._showFps = parsedShowFps;
     this._rightHand = parsedRightHand;
+    this._botChatter = rules.botChatter;
+
+    const cfgPatchOpts = {
+      quality,
+      mobileMode,
+      sensitivity: parsedSensitivity,
+      zoomSensitivity: parsedZoomSens,
+      volume: parsedVolume,
+      showFps: parsedShowFps,
+      rightHand: parsedRightHand,
+      fastSwitch: parsedFastSwitch,
+      centerId: parsedCenterId,
+      radarType: parsedRadarType,
+      crosshairColor: parsedChColor,
+      crosshairSize: parsedChSize,
+      crosshairTranslucent: parsedChTranslucent,
+      dynamicCrosshair: parsedDynamicCh,
+      netGraph: parsedNetGraph
+    };
 
     const args = [
       "-windowed",
@@ -529,7 +815,7 @@ export class XashLauncher {
       "+bot_auto_vacate",
       multiplayerRole === "host" || parsedBots < 20 ? "1" : "0",
       "+bot_chatter",
-      "normal",
+      rules.botChatter,
       "+bot_defer_to_human",
       "1",
       "+bot_quota_mode",
@@ -539,15 +825,19 @@ export class XashLauncher {
       "+mp_limitteams",
       "0",
       "+mp_startmoney",
-      "800",
+      String(rules.startMoney),
       "+mp_freezetime",
-      "3",
+      String(rules.freezeTime),
       "+mp_buytime",
-      "1.5",
+      String(rules.buyTime),
       "+mp_roundtime",
-      "2.5",
+      String(rules.roundTime),
       "+mp_c4timer",
-      "35",
+      String(rules.c4Timer),
+      "+mp_friendlyfire",
+      rules.friendlyFire ? "1" : "0",
+      "+mp_show_scenarioicon",
+      "1",
       "+mp_flashlight",
       "1",
       "+mp_footsteps",
@@ -560,6 +850,14 @@ export class XashLauncher {
       "10",
       "+sv_maxspeed",
       "320",
+      "+sv_stepsize",
+      "18",
+      "+sv_friction",
+      "4",
+      "+sv_stopspeed",
+      "75",
+      "+sv_maxvelocity",
+      "2000",
       "+maxplayers",
       maxPlayers,
       "+touch_config_file",
@@ -580,21 +878,47 @@ export class XashLauncher {
       "+sensitivity",
       String(parsedSensitivity),
       "+zoom_sensitivity_ratio",
-      "0.85",
+      String(parsedZoomSens),
       "+hud_fastswitch",
-      "1",
+      parsedFastSwitch ? "1" : "0",
+      "+hud_centerid",
+      parsedCenterId ? "1" : "0",
+      "+cl_radartype",
+      String(parsedRadarType),
       "+cl_righthand",
       parsedRightHand ? "1" : "0",
+      "+cl_crosshair_color",
+      parsedChColor,
+      "+cl_crosshair_size",
+      parsedChSize,
+      "+cl_crosshair_translucent",
+      parsedChTranslucent ? "1" : "0",
       "+cl_dynamiccrosshair",
-      "1",
+      parsedDynamicCh ? "1" : "0",
+      "+net_graph",
+      String(parsedNetGraph),
       "+cl_autowepswitch",
+      "1",
+      "+rate",
+      "25000",
+      "+cl_updaterate",
+      "101",
+      "+cl_cmdrate",
+      "101",
+      "+cl_lw",
+      "1",
+      "+cl_lc",
       "1",
       "+ex_interp",
       "0.01",
       "+sv_aim",
       "0",
       "+volume",
-      "0.85",
+      String(parsedVolume),
+      "+room_off",
+      roomOff,
+      "+s_lerping",
+      "1",
       "+_snd_mixahead",
       "0.08",
       "+voice_enable",
@@ -621,6 +945,8 @@ export class XashLauncher {
       "1",
       "+gl_overbright",
       "1",
+      "+gl_fog",
+      "1",
       "+gl_polyoffset",
       "0.1",
       "+gl_clear",
@@ -631,6 +957,8 @@ export class XashLauncher {
       "0",
       "+cl_shadows",
       shadows,
+      "+cl_weather",
+      weather,
       "+gl_msaa",
       "0",
       "+gl_msaa_samples",
@@ -694,7 +1022,7 @@ export class XashLauncher {
     ];
 
     if (lowRamMode || mobileMode || lowEnd) {
-      args.push("+host_lowmemorymode", "1", "+cl_weather", "0");
+      args.push("+host_lowmemorymode", "1");
     }
 
     if (lowEnd) {
@@ -793,14 +1121,19 @@ export class XashLauncher {
           const fs = this.FS;
           let count = 0;
           const scannedMaps = [];
+          const createdDirs = new Set(["/", "/rodir"]);
 
-          // Zero-copy MEMFS mount: transfer tightly-sized ArrayBuffers with { canOwn: true }
+          // Zero-copy MEMFS mount with cached directory creation (eliminates ~3000 redundant mkdirTree calls)
           for (const [relPath, bytes] of unpacked.files.entries()) {
             unpacked.files.delete(relPath);
             const target = `/rodir/${relPath}`;
             const slash = target.lastIndexOf("/");
             if (slash > 0) {
-              ensureDir(fs, target.slice(0, slash));
+              const dir = target.slice(0, slash);
+              if (!createdDirs.has(dir)) {
+                ensureDir(fs, dir);
+                createdDirs.add(dir);
+              }
             }
             const lower = relPath.toLowerCase();
             if (lower.startsWith("cstrike/maps/") && lower.endsWith(".bsp")) {
@@ -811,21 +1144,15 @@ export class XashLauncher {
             if (lower === "cstrike/liblist.gam") {
               dataToWrite = patchLiblistGam(bytes);
             } else if (lower === "cstrike/config.cfg") {
-              dataToWrite = patchConfigCfg(bytes, {
-                quality,
-                mobileMode,
-                sensitivity: parsedSensitivity,
-                showFps: parsedShowFps,
-                rightHand: parsedRightHand
-              });
+              dataToWrite = patchConfigCfg(bytes, cfgPatchOpts);
             } else if (lower === "cstrike/userconfig.cfg") {
-              dataToWrite = patchUserConfigCfg(bytes, {
-                quality,
-                mobileMode,
-                sensitivity: parsedSensitivity,
-                showFps: parsedShowFps,
-                rightHand: parsedRightHand
-              });
+              dataToWrite = patchUserConfigCfg(bytes, cfgPatchOpts);
+            } else if (lower === "cstrike/game.cfg") {
+              dataToWrite = patchGameCfg(bytes, rules);
+            } else if (lower === "cstrike/server.cfg" || lower === "cstrike/listenserver.cfg") {
+              dataToWrite = patchServerCfg(bytes, rules);
+            } else if (lower === "cstrike/motd.txt") {
+              dataToWrite = buildAuthenticMotd();
             }
             fs.writeFile(target, toOwnedUint8Array(dataToWrite), { canOwn: true });
             count += 1;
@@ -1185,13 +1512,16 @@ export class XashLauncher {
       corpsestay,
       dynamic,
       shadows,
+      detail,
+      weather,
+      roomOff,
       minModels,
       hiModels,
       lowEnd,
       potato,
       resW
     } = getGraphicsSettingsForQuality(quality);
-    const launchW = this._launchWidth || this.canvas?.width || 1024;
+    const launchW = this._launchWidth || this.canvas?.width || 1280;
     const vidScale = Math.max(0.35, Math.min(1.0, resW / launchW)).toFixed(2);
     const fx = lowEnd ? "0" : "1";
     this.sendCommand(`vid_scale "${vidScale}"`);
@@ -1200,7 +1530,10 @@ export class XashLauncher {
     this.sendCommand(`cl_himodels "${hiModels}"`);
     this.sendCommand(`cl_minmodels "${minModels}"`);
     this.sendCommand(`r_dynamic "${dynamic}"`);
+    this.sendCommand(`r_detailtextures "${detail}"`);
     this.sendCommand(`cl_shadows "${shadows}"`);
+    this.sendCommand(`cl_weather "${weather}"`);
+    this.sendCommand(`room_off "${roomOff}"`);
     this.sendCommand('r_shadows "0"');
     this.sendCommand(`cl_gunsmoke "${fx}"`);
     this.sendCommand(`cl_weapon_sparks "${fx}"`);
@@ -1220,7 +1553,7 @@ export class XashLauncher {
 
   /**
    * Backward-compatible alias for applyGraphicsQuality().
-   * @param {"potato" | "ultra" | "fast" | "balanced" | "high" | "pc"} quality
+   * @param {"potato" | "ultra" | "fast" | "balanced" | "high" | "pc" | "original"} quality
    */
   applyLivePerformancePreset(quality) {
     this.applyGraphicsQuality(quality);
@@ -1231,13 +1564,14 @@ export class XashLauncher {
    */
   applyBotSettings({ count, difficulty } = {}) {
     if (!this.running) return;
+    const chatter = this._botChatter || "normal";
     if (count !== undefined) {
       this._botCount = Math.max(0, Math.min(30, Number(count) || 0));
     }
     if (difficulty !== undefined) {
       this._botDifficulty = Math.max(0, Math.min(3, Number(difficulty) || 0));
       this.sendCommand(`bot_difficulty "${this._botDifficulty}"`);
-      this.sendCommand('bot_chatter "normal"');
+      this.sendCommand(`bot_chatter "${chatter}"`);
       this.sendCommand("bot_defer_to_human 1");
       this.sendCommand("bot_kick");
       const targetQuota = this._botCount;
@@ -1250,7 +1584,7 @@ export class XashLauncher {
       return;
     }
     if (count !== undefined) {
-      this.sendCommand('bot_chatter "normal"');
+      this.sendCommand(`bot_chatter "${chatter}"`);
       this.sendCommand("bot_defer_to_human 1");
       this.sendCommand(`bot_auto_vacate "${this._botCount >= 20 ? 0 : 1}"`);
       this.sendCommand(`bot_quota "${this._botCount}"`);
@@ -1267,6 +1601,98 @@ export class XashLauncher {
     if (this.running) {
       this.sendCommand(`sensitivity ${sens}`);
     }
+  }
+
+  /**
+   * Sets sniper zoom sensitivity ratio (0.4..2.0) live mid-game.
+   * @param {number} val
+   */
+  setZoomSensitivity(val) {
+    const ratio = clampZoomSensitivity(val, 1.2);
+    this._zoomSensitivity = ratio;
+    if (this.running) {
+      this.sendCommand(`zoom_sensitivity_ratio ${ratio}`);
+    }
+  }
+
+  /**
+   * Sets master game audio volume (0.0..1.0) live mid-game.
+   * @param {number} val
+   */
+  setVolume(val) {
+    const vol = clampVolume(val);
+    this._volume = vol;
+    if (this.running) {
+      this.sendCommand(`volume ${vol}`);
+    }
+  }
+
+  /**
+   * Updates authentic CS 1.6 crosshair cvars live mid-game.
+   */
+  setCrosshair({ color, size, translucent, dynamic } = {}) {
+    if (!this.running) return;
+    if (color !== undefined) {
+      this.sendCommand(`cl_crosshair_color "${normalizeCrosshairColor(color)}"`);
+    }
+    if (size !== undefined) {
+      this.sendCommand(`cl_crosshair_size "${normalizeCrosshairSize(size)}"`);
+    }
+    if (translucent !== undefined) {
+      this.sendCommand(`cl_crosshair_translucent "${translucent ? 1 : 0}"`);
+    }
+    if (dynamic !== undefined) {
+      this.sendCommand(`cl_dynamiccrosshair "${dynamic ? 1 : 0}"`);
+    }
+  }
+
+  /**
+   * Updates authentic CS 1.6 HUD options live mid-game.
+   */
+  setHudOptions({ radarType, fastSwitch, centerId, netGraph, showFps, rightHand } = {}) {
+    if (showFps !== undefined) this.setShowFps(showFps);
+    if (rightHand !== undefined) this.setRightHand(rightHand);
+    if (!this.running) return;
+    if (radarType !== undefined) {
+      this.sendCommand(`cl_radartype "${radarType ? 1 : 0}"`);
+    }
+    if (fastSwitch !== undefined) {
+      this.sendCommand(`hud_fastswitch "${fastSwitch ? 1 : 0}"`);
+    }
+    if (centerId !== undefined) {
+      this.sendCommand(`hud_centerid "${centerId ? 1 : 0}"`);
+    }
+    if (netGraph !== undefined) {
+      this.sendCommand(`net_graph "${normalizeNetGraph(netGraph)}"`);
+    }
+  }
+
+  /**
+   * Applies authentic CS 1.6 match/server rules live mid-game (Solo or Host).
+   */
+  applyMatchRules(rules = {}) {
+    const norm = normalizeMatchRules(rules);
+    this._botChatter = norm.botChatter;
+    if (!this.running) return;
+    if (rules.startMoney !== undefined) this.sendCommand(`mp_startmoney "${norm.startMoney}"`);
+    if (rules.roundTime !== undefined) this.sendCommand(`mp_roundtime "${norm.roundTime}"`);
+    if (rules.freezeTime !== undefined) this.sendCommand(`mp_freezetime "${norm.freezeTime}"`);
+    if (rules.buyTime !== undefined) this.sendCommand(`mp_buytime "${norm.buyTime}"`);
+    if (rules.c4Timer !== undefined) this.sendCommand(`mp_c4timer "${norm.c4Timer}"`);
+    if (rules.friendlyFire !== undefined) {
+      this.sendCommand(`mp_friendlyfire "${norm.friendlyFire ? 1 : 0}"`);
+    }
+    if (rules.botChatter !== undefined) {
+      this.sendCommand(`bot_chatter "${norm.botChatter}"`);
+    }
+  }
+
+  /**
+   * Restarts the current round like original CS 1.6 (`sv_restart 1`).
+   */
+  restartRound() {
+    if (!this.running) return;
+    this.sendCommand("sv_restart 1");
   }
 
   /**
